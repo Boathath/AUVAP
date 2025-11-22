@@ -76,7 +76,8 @@ class SafetyGovernor:
         print(f"\n⚠️  Manual approval required for {cve.severity} severity CVE")
         print(f"CVE: {cve.cve_id}")
         print(f"Target: {cve.get_target_string()}")
-        print(f"Description: {cve.description[:100]}...")
+        description = cve.description or "No description available"
+        print(f"Description: {description[:100]}...")
         
         response = input("Approve exploitation? [y/N]: ")
         approved = response.lower() == 'y'

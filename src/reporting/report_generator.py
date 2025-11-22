@@ -15,7 +15,7 @@ class ReportGenerator:
         self.logger = logging.getLogger(__name__)
     
     def generate_report(self, results: List[dict], summary: dict,
-                       format: str = 'both', output_path: Path = None) -> dict:
+                       format: str = 'both', output_path: Optional[Path] = None) -> dict:
         """
         Generate report in specified format(s)
         

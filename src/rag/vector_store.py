@@ -36,7 +36,7 @@ class VectorStore:
             )
         
         if persist_directory is None:
-            persist_directory = Path(__file__).parent.parent.parent / "data" / "chroma"
+            persist_directory = Path(__file__).parent.parent.parent / "data" / "vector_store"
         
         self.persist_directory = persist_directory
         self.persist_directory.mkdir(parents=True, exist_ok=True)

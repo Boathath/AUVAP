@@ -64,7 +64,7 @@ class ToolExecutor:
             )
         
         # Execute tool
-        result = self.tools[tool_name].execute(params)
+        result = self.tools[tool_name].execute(**params)
         
         # Log execution
         log_audit_event("tool_execution", {

@@ -138,34 +138,42 @@ class LoggerManager:
         
         return logger
     
-    def info(self, message: str) -> None:
+    def info(self, message: str, **kwargs) -> None:
         """Log info message to console and file."""
-        self.console_logger.info(message)
-        self.file_logger.info(message)
+        self.console_logger.info(message, **kwargs)
+        self.file_logger.info(message, **kwargs)
     
-    def warning(self, message: str) -> None:
+    def warning(self, message: str, **kwargs) -> None:
         """Log warning message to console and file."""
-        self.console_logger.warning(message)
-        self.file_logger.warning(message)
+        self.console_logger.warning(message, **kwargs)
+        self.file_logger.warning(message, **kwargs)
     
-    def error(self, message: str) -> None:
+    def error(self, message: str, **kwargs) -> None:
         """Log error message to console and file."""
-        self.console_logger.error(message)
-        self.file_logger.error(message)
+        # Forward any kwargs (including exc_info) to the underlying loggers
+        self.console_logger.error(message, **kwargs)
+        self.file_logger.error(message, **kwargs)
     
-    def debug(self, message: str) -> None:
+    def exception(self, message: str, **kwargs) -> None:
+        """Log an exception with stack trace to file and console."""
+        # Ensure the file logger captures the full traceback
+        self.console_logger.error(message, exc_info=True, **kwargs)
+        self.file_logger.exception(message, **kwargs)
+    
+    def debug(self, message: str, **kwargs) -> None:
         """Log debug message to file only."""
-        self.file_logger.debug(message)
+        self.file_logger.debug(message, **kwargs)
     
-    def critical(self, message: str) -> None:
+    def critical(self, message: str, **kwargs) -> None:
         """Log critical message to console and file."""
-        self.console_logger.critical(message)
-        self.file_logger.critical(message)
+        self.console_logger.critical(message, **kwargs)
+        self.file_logger.critical(message, **kwargs)
     
-    def audit(self, event_type: str, data: Dict[str, Any]) -> None:
+    def audit(self, event_type: str, data: Dict[str, Any], **kwargs) -> None:
         """Log security audit event."""
         self.audit_logger.log(event_type, data)
-        self.file_logger.info(f"AUDIT: {event_type} - {data}")
+        # Also record a short entry in the main log file
+        self.file_logger.info(f"AUDIT: {event_type} - {data}", **kwargs)
 
 
 # Global logger instance

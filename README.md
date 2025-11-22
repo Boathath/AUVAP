@@ -57,7 +57,12 @@ nano config/authorized_targets.json
 ### Basic Usage
 
 ```bash
-# Preview CVEs from a scan
+# Mode-based interfaces (simplified)
+python src/cli.py --mode simple        # File discovery mode
+python src/cli.py --mode folder        # Browse scan files
+python src/cli.py --mode menu          # Interactive menu
+
+# Standard workflow
 python src/cli.py --scan scan.xml --preview
 
 # Interactive selection
@@ -72,6 +77,43 @@ python src/cli.py --scan scan.xml --start --severity CRITICAL --output report.js
 # Generate report from existing results
 python src/cli.py --report results.json --format markdown
 ```
+
+## Testing
+
+The project includes multiple test scripts for different scenarios:
+
+### Development Testing
+```bash
+# Run all tests for development (coverage reported but not enforced)
+./scripts/run_tests.sh
+
+# Run specific test categories
+pytest tests/unit/ -v                    # Unit tests only
+pytest tests/integration/ -v             # Integration tests only
+pytest tests/performance/ -v --benchmark-only  # Performance benchmarks
+```
+
+### CI/Coverage Enforcement
+```bash
+# Run tests with strict coverage requirements (for CI/CD)
+./scripts/run_tests_with_coverage.sh
+```
+
+### Single Test Development
+```bash
+# Run individual tests without coverage failures
+pytest tests/unit/test_config.py::TestConfigManager::test_singleton_pattern -v
+
+# Run with coverage (won't fail build, just reports)
+pytest tests/unit/test_config.py -v --cov=src --cov-report=term-missing
+```
+
+### Coverage Reports
+- HTML coverage report: `htmlcov/index.html`
+- Terminal coverage: Use `--cov-report=term-missing` flag
+- CI requirement: 80% minimum coverage
+
+**Note**: The default pytest configuration doesn't enforce coverage to prevent debugging loops when running individual tests. Use `scripts/run_tests_with_coverage.sh` for CI environments where coverage enforcement is required.
 
 ## System Architecture
 
