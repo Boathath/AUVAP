@@ -1,0 +1,47 @@
+{
+  "default_model": "ollama/llama3.1:70b",
+  "stateless_mode": true,
+  "use_rag": true,
+  "fallback_models": [
+    "ollama/llama3.1:70b",
+    "gpt-4o-mini",
+    "gpt-4o",
+    "claude-3-5-sonnet-20241022"
+  ],
+  "models": {
+    "ollama/local-codellama": {
+      "provider": "ollama",
+      "api_base": "http://localhost:11434",
+      "temperature": 0.1,
+      "max_tokens": 4000,
+      "priority": 1
+    },
+    "gpt-4o-mini": {
+      "provider": "openai",
+      "api_key": "YOUR_OPENAI_API_KEY",
+      "temperature": 0.1,
+      "max_tokens": 2000,
+      "priority": 2
+    },
+    "gpt-4o": {
+      "provider": "openai",
+      "api_key": "YOUR_OPENAI_API_KEY",
+      "temperature": 0.1,
+      "max_tokens": 2000,
+      "priority": 3
+    },
+    "claude-3-5-sonnet-20241022": {
+      "provider": "anthropic",
+      "api_key": "YOUR_ANTHROPIC_API_KEY",
+      "temperature": 0.1,
+      "max_tokens": 2000,
+      "priority": 4
+    }
+  },
+  "safety": {
+    "authorized_targets": ["192.168.79.128", "192.168.79.129"],
+    "max_exploits_per_hour": 10,
+    "business_hours_only": false,
+    "require_approval_for": ["CRITICAL"]
+  }
+}

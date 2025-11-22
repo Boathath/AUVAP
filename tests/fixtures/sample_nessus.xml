@@ -1,0 +1,42 @@
+<?xml version="1.0" ?>
+<NessusClientData_v2>
+  <Report name="sample_scan" xmlns:cm="http://www.nessus.org/cm">
+    <ReportHost name="192.168.79.128">
+      <HostProperties>
+        <tag name="host-ip">192.168.79.128</tag>
+        <tag name="operating-system">Linux</tag>
+      </HostProperties>
+      
+      <!-- SSH with explicit CVE -->
+      <ReportItem port="22" svc_name="ssh" protocol="tcp" severity="2" pluginID="105602" pluginName="OpenSSH User Enumeration">
+        <plugin_output>
+OpenSSH version : 7.6p1 Ubuntu-4ubuntu0.3
+        </plugin_output>
+        <cve>CVE-2018-15473</cve>
+        <risk_factor>Medium</risk_factor>
+        <description>The remote SSH server is affected by a user enumeration vulnerability.</description>
+      </ReportItem>
+      
+      <!-- HTTP with explicit CVE (Struts) -->
+      <ReportItem port="8080" svc_name="www" protocol="tcp" severity="3" pluginID="97737" pluginName="Apache Struts Content-Type Header RCE">
+        <plugin_output>
+Apache Struts 2.3.31
+Vulnerable to CVE-2017-5638
+        </plugin_output>
+        <cve>CVE-2017-5638</cve>
+        <risk_factor>Critical</risk_factor>
+        <description>The remote web server is running a version of Apache Struts affected by remote code execution vulnerability.</description>
+      </ReportItem>
+      
+      <!-- HTTP without CVE (should be inferred) -->
+      <ReportItem port="80" svc_name="www" protocol="tcp" severity="0" pluginID="10107" pluginName="HTTP Server Type and Version">
+        <plugin_output>
+Apache httpd 2.4.29
+        </plugin_output>
+        <risk_factor>Info</risk_factor>
+        <description>The remote web server is Apache.</description>
+      </ReportItem>
+      
+    </ReportHost>
+  </Report>
+</NessusClientData_v2>

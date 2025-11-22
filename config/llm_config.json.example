@@ -1,0 +1,53 @@
+{
+  "default_model": "gpt-4o-mini",
+  "stateless_mode": false,
+  "use_rag": true,
+  "fallback_models": [
+    "gpt-4o-mini",
+    "gpt-4o",
+    "claude-3-5-sonnet-20241022",
+    "ollama/llama3.1:70b"
+  ],
+  "models": {
+    "gpt-4o-mini": {
+      "provider": "openai",
+      "api_key": "YOUR_OPENAI_API_KEY_HERE",
+      "temperature": 0.1,
+      "max_tokens": 2000,
+      "priority": 1
+    },
+    "gpt-4o": {
+      "provider": "openai",
+      "api_key": "YOUR_OPENAI_API_KEY_HERE",
+      "temperature": 0.1,
+      "max_tokens": 2000,
+      "priority": 2
+    },
+    "claude-3-5-sonnet-20241022": {
+      "provider": "anthropic",
+      "api_key": "YOUR_ANTHROPIC_API_KEY_HERE",
+      "temperature": 0.1,
+      "max_tokens": 2000,
+      "priority": 3
+    },
+    "ollama/llama3.1:70b": {
+      "provider": "ollama",
+      "api_base": "http://localhost:11434",
+      "temperature": 0.1,
+      "max_tokens": 4000,
+      "priority": 4
+    },
+    "ollama/llama3.1:8b": {
+      "provider": "ollama",
+      "api_base": "http://localhost:11434",
+      "temperature": 0.1,
+      "max_tokens": 4000,
+      "priority": 5
+    }
+  },
+  "safety": {
+    "max_exploits_per_hour": 10,
+    "business_hours_only": false,
+    "require_approval_for": ["CRITICAL"]
+  }
+}

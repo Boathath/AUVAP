@@ -1,0 +1,23 @@
+{
+  "authorized_targets": [
+    {
+      "ip": "192.168.79.128",
+      "hostname": "test-server-1",
+      "description": "Development test environment",
+      "owner": "security-team",
+      "authorized_until": "2025-12-31"
+    },
+    {
+      "ip": "192.168.79.129",
+      "hostname": "test-server-2",
+      "description": "Staging environment for pentest",
+      "owner": "security-team",
+      "authorized_until": "2025-12-31"
+    }
+  ],
+  "validation": {
+    "require_authorization": true,
+    "block_public_ips": true,
+    "block_private_ranges": false
+  }
+}

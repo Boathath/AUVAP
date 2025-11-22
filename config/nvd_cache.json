@@ -1,0 +1,88 @@
+{
+  "CVE-2018-15473": {
+    "cvss_score": 5.3,
+    "cvss_vector": "CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+    "severity": "MEDIUM",
+    "description": "OpenSSH user enumeration vulnerability",
+    "published_date": "2018-08-17",
+    "patch_available": true,
+    "affected_cpes": [
+      "cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*"
+    ],
+    "references": [
+      "https://www.openssh.com/security.html"
+    ],
+    "fetched_at": "2025-11-21T00:00:00Z"
+  },
+  "CVE-2017-5638": {
+    "cvss_score": 9.8,
+    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+    "severity": "CRITICAL",
+    "description": "The Jakarta Multipart parser in Apache Struts 2 2.3.x before 2.3.32 and 2.5.x before 2.5.10.1 has incorrect exception handling and error-message generation during file-upload attempts, which allows remote attackers to execute arbitrary commands via a crafted Content-Type, Content-Disposition, or Content-Length HTTP header, as exploited in the wild in March 2017 with a Content-Type header containing a #cmd= string.",
+    "published_date": "2017-03-11",
+    "patch_available": true,
+    "affected_cpes": [
+      "cpe:2.3:a:apache:struts:*:*:*:*:*:*:*:*",
+      "cpe:2.3:o:ibm:storwize_v3500_firmware:7.7.1.6:*:*:*:*:*:*:*",
+      "cpe:2.3:o:ibm:storwize_v3500_firmware:7.8.1.0:*:*:*:*:*:*:*",
+      "cpe:2.3:h:ibm:storwize_v3500:-:*:*:*:*:*:*:*",
+      "cpe:2.3:o:ibm:storwize_v5000_firmware:7.7.1.6:*:*:*:*:*:*:*",
+      "cpe:2.3:o:ibm:storwize_v5000_firmware:7.8.1.0:*:*:*:*:*:*:*",
+      "cpe:2.3:h:ibm:storwize_v5000:-:*:*:*:*:*:*:*",
+      "cpe:2.3:o:ibm:storwize_v7000_firmware:7.7.1.6:*:*:*:*:*:*:*",
+      "cpe:2.3:o:ibm:storwize_v7000_firmware:7.8.1.0:*:*:*:*:*:*:*",
+      "cpe:2.3:h:ibm:storwize_v7000:-:*:*:*:*:*:*:*"
+    ],
+    "references": [
+      "http://blog.talosintelligence.com/2017/03/apache-0-day-exploited.html",
+      "http://blog.trendmicro.com/trendlabs-security-intelligence/cve-2017-5638-apache-struts-vulnerability-remote-code-execution/",
+      "http://www.arubanetworks.com/assets/alert/ARUBA-PSA-2017-002.txt",
+      "http://www.eweek.com/security/apache-struts-vulnerability-under-attack.html",
+      "http://www.oracle.com/technetwork/security-advisory/cpujul2017-3236622.html",
+      "http://www.securityfocus.com/bid/96729",
+      "http://www.securitytracker.com/id/1037973",
+      "https://arstechnica.com/security/2017/03/critical-vulnerability-under-massive-attack-imperils-high-impact-sites/",
+      "https://cwiki.apache.org/confluence/display/WW/S2-045",
+      "https://cwiki.apache.org/confluence/display/WW/S2-046"
+    ],
+    "fetched_at": "2025-11-21T23:23:20.310731Z"
+  },
+  "CVE-2019-0211": {
+    "cvss_score": 7.8,
+    "cvss_vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H",
+    "severity": "HIGH",
+    "description": "In Apache HTTP Server 2.4 releases 2.4.17 to 2.4.38, with MPM event, worker or prefork, code executing in less-privileged child processes or threads (including scripts executed by an in-process scripting interpreter) could execute arbitrary code with the privileges of the parent process (usually root) by manipulating the scoreboard. Non-Unix systems are not affected.",
+    "published_date": "2019-04-08",
+    "patch_available": true,
+    "affected_cpes": [
+      "cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*",
+      "cpe:2.3:o:fedoraproject:fedora:28:*:*:*:*:*:*:*",
+      "cpe:2.3:o:fedoraproject:fedora:29:*:*:*:*:*:*:*",
+      "cpe:2.3:o:fedoraproject:fedora:30:*:*:*:*:*:*:*",
+      "cpe:2.3:o:canonical:ubuntu_linux:14.04:*:*:*:esm:*:*:*",
+      "cpe:2.3:o:canonical:ubuntu_linux:16.04:*:*:*:esm:*:*:*",
+      "cpe:2.3:o:canonical:ubuntu_linux:18.04:*:*:*:esm:*:*:*",
+      "cpe:2.3:o:canonical:ubuntu_linux:18.10:*:*:*:*:*:*:*",
+      "cpe:2.3:o:debian:debian_linux:9.0:*:*:*:*:*:*:*",
+      "cpe:2.3:o:opensuse:leap:15.0:*:*:*:*:*:*:*"
+    ],
+    "references": [
+      "http://lists.opensuse.org/opensuse-security-announce/2019-04/msg00051.html",
+      "http://lists.opensuse.org/opensuse-security-announce/2019-04/msg00061.html",
+      "http://lists.opensuse.org/opensuse-security-announce/2019-04/msg00084.html",
+      "http://packetstormsecurity.com/files/152386/Apache-2.4.38-Root-Privilege-Escalation.html",
+      "http://packetstormsecurity.com/files/152415/Slackware-Security-Advisory-httpd-Updates.html",
+      "http://packetstormsecurity.com/files/152441/CARPE-DIEM-Apache-2.4.x-Local-Privilege-Escalation.html",
+      "http://www.apache.org/dist/httpd/CHANGES_2.4.39",
+      "http://www.openwall.com/lists/oss-security/2019/04/02/3",
+      "http://www.openwall.com/lists/oss-security/2019/07/26/7",
+      "http://www.securityfocus.com/bid/107666"
+    ],
+    "fetched_at": "2025-11-21T23:23:23.442590Z"
+  },
+  "CVE-2017-0144": {
+    "cve": {
+      "id": "CVE-TEST"
+    }
+  }
+}
