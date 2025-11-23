@@ -104,10 +104,14 @@ class MetasploitToolEnhanced(Tool):
                 self.logger.error(f"Failed to connect to Metasploit: {e}")
                 raise
     
-    def _analyze_exploit_output(self, output: str, session_count: int) -> str:
+    def _analyze_exploit_output(self, output, session_count: int) -> str:
         """Analyze exploit output for specific failure patterns"""
         if not output:
             return "No exploit output captured"
+        
+        # Ensure output is a string
+        if not isinstance(output, str):
+            return f"Invalid output type: {type(output).__name__} - {str(output)[:100]}"
         
         output_lower = output.lower()
         analysis = []
@@ -264,6 +268,12 @@ class MetasploitToolEnhanced(Tool):
             # Wait for execution and capture output
             time.sleep(10)
             exploit_output = console.read()
+            
+            # Ensure exploit_output is a string
+            if exploit_output is None:
+                exploit_output = ""
+            elif not isinstance(exploit_output, str):
+                exploit_output = str(exploit_output)
             
             # Check for sessions
             sessions = self.client.sessions.list

@@ -91,6 +91,12 @@ class CVEVerifier:
 
             # Extract pentest attempt information from pattern matching
             pattern_result = self._check_exploit_patterns(tool_result.output, plan["tool"])
+            
+            # Ensure pattern_result is a dictionary
+            if not isinstance(pattern_result, dict):
+                self.logger.warning(f"Pattern result is not a dict: {type(pattern_result)} - {str(pattern_result)[:100]}")
+                pattern_result = {"matched": False, "pentest_attempted": False, "pentest_failed_reasons": []}
+            
             evaluation["pentest_attempted"] = pattern_result.get("pentest_attempted", False)
             evaluation["pentest_failed_reasons"] = pattern_result.get("pentest_failed_reasons", [])
 
@@ -204,6 +210,12 @@ class CVEVerifier:
         except Exception as e:
             raise ValueError(f"LLM plan generation failed: {e}")
 
+        # Validate that parsed_json is actually a dictionary
+        if not isinstance(parsed_json, dict):
+            raise ValueError(
+                f"LLM returned non-dict response: {type(parsed_json)} - {str(parsed_json)[:100]}"
+            )
+
         # Validate plan structure
         required_fields = ["tool", "params", "rationale", "expected_result"]
         if not all(field in parsed_json for field in required_fields):
@@ -303,15 +315,34 @@ class CVEVerifier:
 
             parsed_json = self.llm_manager.parse_json_response(response_str)
 
+            # Validate that parsed_json is actually a dictionary
+            if not isinstance(parsed_json, dict):
+                self.logger.warning(
+                    f"LLM returned non-dict response: {type(parsed_json)} - {str(parsed_json)[:100]}"
+                )
+                return {
+                    "verdict": "INCONCLUSIVE",
+                    "confidence": 40,
+                    "evidence": [
+                        "LLM returned invalid response format",
+                        f"Expected JSON object, got {type(parsed_json).__name__}",
+                        f"Response: {str(parsed_json)[:200]}",
+                    ],
+                }
+
             # Validate verdict values
             valid_verdicts = ["COMPROMISED", "EXPLOITED", "CONFIRMED", "FALSE_POSITIVE", "INCONCLUSIVE"]
-            if parsed_json.get("verdict") not in valid_verdicts:
+            verdict = parsed_json.get("verdict")
+            if verdict not in valid_verdicts:
                 self.logger.warning(
-                    f"Invalid verdict '{parsed_json.get('verdict')}', "
-                    f"defaulting to INCONCLUSIVE"
+                    f"Invalid verdict '{verdict}', defaulting to INCONCLUSIVE"
                 )
                 parsed_json["verdict"] = "INCONCLUSIVE"
                 parsed_json["confidence"] = min(parsed_json.get("confidence", 50), 50)
+
+            # Ensure required fields exist
+            if "evidence" not in parsed_json or not isinstance(parsed_json["evidence"], list):
+                parsed_json["evidence"] = [f"LLM evaluation: {verdict}"]
 
             return parsed_json
 
@@ -1350,6 +1381,13 @@ class CVEVerifier:
             )
 
             parsed_json = self.llm_manager.parse_json_response(response_str)
+
+            # Validate that parsed_json is actually a dictionary
+            if not isinstance(parsed_json, dict):
+                self.logger.warning(
+                    f"Fallback plan: LLM returned non-dict response: {type(parsed_json)}"
+                )
+                return None
 
             # Validate plan structure
             required_fields = ["params", "expected_result"]

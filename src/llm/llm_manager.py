@@ -303,6 +303,16 @@ class LLMManager:
 
         try:
             parsed = json.loads(json_str)
+            
+            # Ensure we got a dictionary, not a primitive
+            if not isinstance(parsed, dict):
+                logger.warning(
+                    f"LLM returned non-dict JSON: {type(parsed).__name__} - {str(parsed)[:100]}"
+                )
+                raise ValueError(
+                    f"Expected JSON object/dictionary, got {type(parsed).__name__}: {parsed}"
+                )
+            
             logger.debug(
                 f"Successfully parsed JSON with {len(parsed)} keys: {list(parsed.keys())}"
             )
@@ -311,6 +321,13 @@ class LLMManager:
             logger.error(f"Failed to parse JSON response: {e}")
             logger.error(f"JSON string that failed: {json_str[:300]}...")
             logger.debug(f"Full response was: {original_response}")
+
+            # Check if response is just a boolean or number without JSON structure
+            response_lower = original_response.strip().lower()
+            if response_lower in ['true', 'false', 'yes', 'no', '1', '0']:
+                raise ValueError(
+                    f"LLM returned primitive value instead of JSON object: {original_response.strip()}"
+                )
 
             # Provide more helpful error message
             if "Expecting property name" in str(e):
