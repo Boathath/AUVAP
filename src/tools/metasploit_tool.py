@@ -205,6 +205,19 @@ class MetasploitTool(Tool):
             if session_count > 0:
                 output += f"Session IDs: {list(sessions.keys())}\n"
             
+            # Add detailed execution info for reporting
+            output += f"\n=== METASPLOIT EXECUTION DETAILS ===\n"
+            output += f"Target: {target}:{port}\n"
+            output += f"Module: {module_path}\n"
+            output += f"Payload: {payload}\n"
+            output += f"Parameters: {params}\n"
+            output += f"Commands:\n"
+            output += f"  msfconsole -x \"use {module_path}\"\n"
+            output += f"  set RHOSTS {target}\n"
+            output += f"  set RPORT {port}\n"
+            output += f"  set PAYLOAD {payload}\n"
+            output += f"  exploit\n"
+            
             return ToolResult(
                 success=session_count > 0,
                 output=output,
@@ -278,10 +291,10 @@ class MetasploitTool(Tool):
                 success=False,
                 output="",
                 error=f"Metasploit availability check failed: {str(e)}",
-                metadata={
-                    "service_running": self._check_service_running(),
-                    "tool_name": "metasploit_exploit"
-                }
+metadata={
+                        "service_running": False,
+                        "tool_name": "metasploit_exploit"
+                    }
             )
     
     def check_module(self, module_path: str) -> bool:
@@ -289,7 +302,11 @@ class MetasploitTool(Tool):
         try:
             self._connect()
             # Try to load module
-            self.client.modules.use('exploit', module_path)
-            return True
+            if self.client and hasattr(self.client, 'modules'):
+                self.client.modules.use('exploit', module_path)
+                return True
+            else:
+                self.logger.warning("Cannot check module - client not properly initialized")
+                return False
         except:
             return False

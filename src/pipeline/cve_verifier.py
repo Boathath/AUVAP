@@ -141,7 +141,8 @@ class CVEVerifier:
             if tool_result.metadata:
                 execution_time = tool_result.metadata.get("execution_time", 0)
 
-            return {
+            # Build comprehensive result with Metasploit details
+            result = {
                 "cve_id": cve.cve_id,
                 "target": cve.get_target_string(),
                 "verdict": evaluation["verdict"],
@@ -154,6 +155,20 @@ class CVEVerifier:
                 "pentest_attempted": evaluation.get("pentest_attempted", False),
                 "pentest_failed_reasons": evaluation.get("pentest_failed_reasons", []),
             }
+            
+            # Add detailed Metasploit execution info if available
+            if tool_result.metadata and plan["tool"] == "metasploit_exploit":
+                result["metasploit_details"] = {
+                    "module": tool_result.metadata.get("module"),
+                    "payload": tool_result.metadata.get("payload"),
+                    "target": tool_result.metadata.get("target"),
+                    "port": tool_result.metadata.get("port"),
+                    "sessions": tool_result.metadata.get("sessions_established", 0),
+                    "commands_used": tool_result.metadata.get("metasploit_commands", []),
+                    "parameters_sent": tool_result.metadata.get("parameters_sent", {})
+                }
+
+            return result
 
         except Exception as e:
             self.logger.error(f"Verification failed for {cve.cve_id}: {e}")
@@ -167,6 +182,8 @@ class CVEVerifier:
                 "execution_time": 0,
                 "timestamp": datetime.now().isoformat(),
                 "retries": 0,
+                "pentest_attempted": False,
+                "pentest_failed_reasons": [],
             }
 
     def _generate_plan(self, cve: CVECandidate, model_name: Optional[str]) -> dict:
