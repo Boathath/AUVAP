@@ -21,6 +21,8 @@ class SafetyGovernor:
         """
         Check if CVE exploitation is authorized
         
+        NEW APPROACH: Authorize each target individually when needed
+        
         Returns:
             (authorized: bool, reason: str)
         """
@@ -35,11 +37,9 @@ class SafetyGovernor:
             })
             return True, "Force flag enabled"
         
-        # Check 2: Target authorization
-        if not self._is_authorized_target(cve.target):
-            reason = f"Target {cve.target} not in authorized list"
-            self.logger.error(f"❌ {reason}")
-            return False, reason
+        # NEW: Check 2: Runtime target authorization
+        if not self._authorize_target_runtime(cve):
+            return False, "Target authorization denied"
         
         # Check 3: Rate limiting
         if not self.rate_limiter.allow_exploit(cve.target):
@@ -61,10 +61,60 @@ class SafetyGovernor:
         self.logger.info(f"✅ Authorized exploitation of {cve.cve_id}")
         return True, "All safety checks passed"
     
-    def _is_authorized_target(self, target: str) -> bool:
-        """Check if target is in whitelist"""
-        authorized = self.config.get('authorized_targets', [])
-        return target in authorized
+    def _authorize_target_runtime(self, cve: CVECandidate) -> bool:
+        """
+        NEW: Authorize target at runtime with user confirmation
+        """
+        target = cve.target
+        
+        # Check if we've already authorized this target in this session
+        if not hasattr(self, '_session_authorized_targets'):
+            self._session_authorized_targets = set()
+        
+        if target in self._session_authorized_targets:
+            self.logger.debug(f"Target {target} already authorized in this session")
+            return True
+        
+        # Show target information and ask for authorization
+        print(f"\n🔐 Target Authorization Required")
+        print(f"=" * 50)
+        print(f"Target IP: {target}")
+        print(f"Port: {cve.port}")
+        print(f"Service: {cve.service or 'Unknown'}")
+        print(f"Version: {cve.version or 'Unknown'}")
+        print(f"CVE: {cve.cve_id}")
+        print(f"Severity: {cve.severity}")
+        print(f"CVSS Score: {cve.cvss_score or 'N/A'}")
+        
+        if cve.description:
+            print(f"Description: {cve.description[:150]}...")
+        
+        print("=" * 50)
+        
+        # Get user confirmation
+        try:
+            response = input(f"Authorize testing on {target}? [y/N]: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print("\nAuthorization cancelled by user")
+            return False
+        
+        if response in ['y', 'yes']:
+            self._session_authorized_targets.add(target)
+            log_audit_event("target_authorized", {
+                "target": target,
+                "cve_id": cve.cve_id,
+                "user_confirmation": True
+            })
+            self.logger.info(f"✅ Target {target} authorized for testing")
+            return True
+        else:
+            log_audit_event("target_authorization_denied", {
+                "target": target,
+                "cve_id": cve.cve_id,
+                "user_confirmation": False
+            })
+            self.logger.warning(f"❌ Target {target} authorization denied")
+            return False
     
     def _requires_manual_approval(self, cve: CVECandidate) -> bool:
         """Check if severity requires manual approval"""

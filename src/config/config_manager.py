@@ -43,7 +43,7 @@ class ConfigManager:
         """Load all configuration files."""
         try:
             self._llm_config = self._load_json("llm_config.json")
-            self._target_config = self._load_json("authorized_targets.json")
+            # No longer loading authorized_targets.json - using runtime authorization
             self._task_config = self._load_json("task_config.json")
             
             logger.debug("Configuration files loaded successfully")
@@ -82,14 +82,7 @@ class ConfigManager:
                     f"Missing required field in llm_config.json: {field}"
                 )
         
-        # Validate target config
-        if not self._target_config:
-            raise ValueError("Target configuration is empty")
-        
-        if "authorized_targets" not in self._target_config:
-            raise ValueError(
-                "Missing 'authorized_targets' in authorized_targets.json"
-            )
+        # No longer validating target config - using runtime authorization
         
         # Validate task config
         if not self._task_config:
@@ -114,19 +107,7 @@ class ConfigManager:
         return llm_config.get("safety", {})
     
     def get_authorized_targets(self) -> List[str]:
-        """Get list of authorized target IPs."""
-        if not self._target_config:
-            raise RuntimeError("Target configuration not loaded")
-        
-        targets = self._target_config.get("authorized_targets", [])
-        
-        # Extract IPs from target objects
-        if isinstance(targets, list) and len(targets) > 0:
-            if isinstance(targets[0], dict):
-                return [t.get("ip") for t in targets if "ip" in t]
-            else:
-                return targets
-        
+        """No longer needed - return empty list for compatibility."""
         return []
     
     def get_task_config(self) -> Dict[str, Any]:
@@ -152,9 +133,8 @@ class ConfigManager:
         return llm_config.get("default_model", "ollama/llama3.1:70b")
     
     def is_target_authorized(self, target_ip: str) -> bool:
-        """Check if a target IP is authorized."""
-        authorized = self.get_authorized_targets()
-        return target_ip in authorized
+        """No longer needed - always return True since we use runtime authorization."""
+        return True
     
     def reload(self) -> None:
         """Reload all configuration files."""

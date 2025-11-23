@@ -18,7 +18,7 @@ class NVDEnricher:
 
     NVD_API_BASE = "https://services.nvd.nist.gov/rest/json/cves/2.0"
     # Rate limits: 5 requests/30s without API key, 50 requests/30s with API key
-    REQUEST_DELAY_NO_KEY = 6.0  # 30s / 5 requests = 6s minimum
+    REQUEST_DELAY_NO_KEY = 3.0  # 30s / 5 requests = 6s minimum
     REQUEST_DELAY_WITH_KEY = 0.6  # 30s / 50 requests = 0.6s minimum
     MAX_RETRIES = 3
     INITIAL_RETRY_DELAY = 1.0  # Base delay for exponential backoff

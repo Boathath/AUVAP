@@ -52,3 +52,7 @@ Google-style docstrings for all public functions and classes.
 - Integration tests in `tests/integration/`
 - Use fixtures for test data
 - Maintain ≥80% code coverage
+
+### Important Constraints
+- **NO EMOJIS** anywhere in the codebase
+- **NO UNNECESSARY DOCUMENTATION** - only create docs when explicitly requested
