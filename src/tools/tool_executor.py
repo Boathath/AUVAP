@@ -39,6 +39,20 @@ class ToolExecutor:
                     "tool_name": tool_name
                 }
             )
+        
+        # Special check for Metasploit tool availability
+        if tool_name == 'metasploit_exploit':
+            metasploit_tool = self.tools[tool_name]
+            availability_check = metasploit_tool.check_availability()
+            if not availability_check.success:
+                self.logger.error(f"Metasploit not available: {availability_check.error}")
+                log_audit_event("tool_unavailable", {
+                    "cve_id": cve.cve_id,
+                    "target": cve.get_target_string(),
+                    "tool": tool_name,
+                    "reason": availability_check.error
+                })
+                return availability_check
 
         # Safety authorization
         authorized, reason = self.safety_governor.authorize_execution(

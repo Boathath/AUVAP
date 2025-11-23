@@ -1,6 +1,9 @@
 from pymetasploit3.msfrpc import MsfRpcClient
 import time
 import logging
+import subprocess
+import socket
+import requests
 from src.tools.base import Tool, ToolResult
 
 class MetasploitTool(Tool):
@@ -16,10 +19,89 @@ class MetasploitTool(Tool):
         self.client = None
         self.logger = logging.getLogger(__name__)
     
+    def _check_service_running(self) -> bool:
+        """Check if Metasploit RPC service is running"""
+        try:
+            # Check if port is listening
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(5)
+            result = sock.connect_ex((self.rpc_host, self.rpc_port))
+            sock.close()
+            return result == 0
+        except Exception as e:
+            self.logger.debug(f"Port check failed: {e}")
+            return False
+    
+    def _start_rpc_service(self) -> bool:
+        """Start Metasploit RPC service"""
+        try:
+            self.logger.info("Starting Metasploit RPC service...")
+            
+            # Check if msfrpcd is available
+            check_cmd = ["which", "msfrpcd"]
+            result = subprocess.run(check_cmd, capture_output=True, text=True)
+            if result.returncode != 0:
+                self.logger.error("msfrpcd not found. Install Metasploit Framework.")
+                return False
+            
+            # Start msfrpcd in background
+            start_cmd = [
+                "msfrpcd",
+                "-U", "msf",
+                "-P", self.rpc_password,
+                "-a", self.rpc_host,
+                "-p", str(self.rpc_port),
+                "-S"  # Run in background
+            ]
+            
+            self.logger.info(f"Executing: {' '.join(start_cmd)}")
+            process = subprocess.Popen(
+                start_cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True
+            )
+            
+            # Wait a bit for service to start
+            time.sleep(5)
+            
+            # Check if service started successfully
+            if self._check_service_running():
+                self.logger.info("Metasploit RPC service started successfully")
+                return True
+            else:
+                self.logger.error("Failed to start Metasploit RPC service")
+                # Check for errors (non-blocking)
+                try:
+                    stdout, stderr = process.communicate(timeout=2)
+                    if stderr:
+                        self.logger.error(f"RPC start error: {stderr}")
+                except subprocess.TimeoutExpired:
+                    self.logger.warning("RPC start process still running (expected for daemon)")
+                    process.terminate()
+                return False
+                
+        except Exception as e:
+            self.logger.error(f"Failed to start Metasploit RPC: {e}")
+            return False
+    
+    def _ensure_service_running(self) -> bool:
+        """Ensure Metasploit RPC service is running, start if needed"""
+        if self._check_service_running():
+            self.logger.debug("Metasploit RPC service already running")
+            return True
+        
+        self.logger.warning("Metasploit RPC service not running, attempting to start...")
+        return self._start_rpc_service()
+    
     def _connect(self):
         """Establish RPC connection"""
         if self.client is None:
             try:
+                # Ensure service is running before connecting
+                if not self._ensure_service_running():
+                    raise RuntimeError("Failed to start Metasploit RPC service")
+                
                 self.client = MsfRpcClient(
                     self.rpc_password,
                     server=self.rpc_host,
@@ -60,7 +142,31 @@ class MetasploitTool(Tool):
             )
         
         try:
+            # Ensure service is running before execution
+            if not self._ensure_service_running():
+                return ToolResult(
+                    success=False,
+                    output="",
+                    error="Metasploit RPC service is not available",
+                    metadata={
+                        "execution_time": 0,
+                        "service_running": False,
+                        "tool_name": "metasploit_exploit"
+                    }
+                )
+            
             self._connect()
+            
+            if not self.client:
+                return ToolResult(
+                    success=False,
+                    output="",
+                    error="Failed to establish Metasploit RPC connection",
+                    metadata={
+                        "execution_time": 0,
+                        "tool_name": "metasploit_exploit"
+                    }
+                )
             
             module_path = params['module']
             target = params['target']
@@ -126,6 +232,57 @@ class MetasploitTool(Tool):
         params = kwargs
         required = ['module', 'target', 'port']
         return all(param in params for param in required)
+    
+    def check_availability(self) -> ToolResult:
+        """Check if Metasploit service is available and ready"""
+        try:
+            if not self._ensure_service_running():
+                return ToolResult(
+                    success=False,
+                    output="",
+                    error="Metasploit RPC service is not running and could not be started",
+                    metadata={
+                        "service_running": False,
+                        "tool_name": "metasploit_exploit"
+                    }
+                )
+            
+            # Test connection
+            self._connect()
+            if self.client and hasattr(self.client, 'modules'):
+                return ToolResult(
+                    success=True,
+                    output="Metasploit RPC service is running and accessible",
+                    error=None,
+                    metadata={
+                        "service_running": True,
+                        "rpc_host": self.rpc_host,
+                        "rpc_port": self.rpc_port,
+                        "tool_name": "metasploit_exploit"
+                    }
+                )
+            else:
+                return ToolResult(
+                    success=False,
+                    output="",
+                    error="Connected to RPC but client initialization failed",
+                    metadata={
+                        "service_running": True,
+                        "client_initialized": False,
+                        "tool_name": "metasploit_exploit"
+                    }
+                )
+                
+        except Exception as e:
+            return ToolResult(
+                success=False,
+                output="",
+                error=f"Metasploit availability check failed: {str(e)}",
+                metadata={
+                    "service_running": self._check_service_running(),
+                    "tool_name": "metasploit_exploit"
+                }
+            )
     
     def check_module(self, module_path: str) -> bool:
         """Check if module exists (for dry-run validation)"""
