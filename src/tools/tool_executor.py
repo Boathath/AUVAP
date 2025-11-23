@@ -1,5 +1,5 @@
 import logging
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from src.config.config_manager import ConfigManager
 from src.models.cve_candidate import CVECandidate
 from src.tools.base import ToolResult
@@ -12,10 +12,10 @@ from src.utils.logger import log_audit_event
 class ToolExecutor:
     """Central tool execution coordinator with safety checks"""
     
-    def __init__(self, config_manager: ConfigManager):
+    def __init__(self, config_manager: ConfigManager, safety_governor: Optional[SafetyGovernor] = None):
         self.config = config_manager
         self.logger = logging.getLogger(__name__)
-        self.safety_governor = SafetyGovernor(config_manager)
+        self.safety_governor = safety_governor or SafetyGovernor(config_manager)
         
         # Initialize tools
         self.tools = {
