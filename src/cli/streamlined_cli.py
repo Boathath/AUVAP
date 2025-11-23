@@ -265,7 +265,7 @@ class StreamlinedCLI:
         if not Confirm.ask("\nProceed with pentesting?"):
             return
         
-        # Initialize and run pipeline
+        # Initialize pipeline
         with console.status("[bold green]Initializing pipeline..."):
             if self.config_manager is None:
                 console.print("[red]❌ Config manager not initialized[/red]")
@@ -277,25 +277,12 @@ class StreamlinedCLI:
                 use_rag=use_rag
             )
         
-        # Execute with progress
-        with Progress(
-            SpinnerColumn(),
-            TextColumn("[progress.description]{task.description}"),
-            BarColumn(),
-            TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
-            TimeRemainingColumn(),
-            console=console
-        ) as progress:
-            
-            task = progress.add_task("[green]Testing CVEs...", total=len(self.selected_cves))
-            
-            self.pipeline_results = pipeline.execute(
-                cves=self.selected_cves,
-                force=False,
-                max_cves=len(self.selected_cves)
-            )
-            
-            progress.update(task, completed=len(self.selected_cves))
+        # Execute pipeline (progress tracking happens inside pipeline.execute)
+        self.pipeline_results = pipeline.execute(
+            cves=self.selected_cves,
+            force=False,
+            max_cves=len(self.selected_cves)
+        )
         
         console.print(f"[green]✅ Pipeline completed! Processed {len(self.pipeline_results)} CVEs[/green]")
         self._show_pipeline_summary()

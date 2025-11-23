@@ -389,6 +389,10 @@ class InteractiveMenu:
         
         try:
             # Initialize pipeline
+            if self.config_manager is None:
+                console.print("[red]❌ Config manager not initialized[/red]")
+                return
+            
             pipeline = PentestPipeline(
                 config_manager=self.config_manager,
                 model_name=None,  # Use default from config
@@ -396,26 +400,12 @@ class InteractiveMenu:
                 use_rag=use_rag
             )
             
-            # Execute pipeline with progress
-            with Progress(
-                SpinnerColumn(),
-                TextColumn("[progress.description]{task.description}"),
-                BarColumn(),
-                TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
-                TimeRemainingColumn(),
-                console=console
-            ) as progress:
-                
-                task = progress.add_task("[green]Processing CVEs...", total=len(self.selected_cves[:max_cves]))
-                
-                # Execute pipeline
-                self.pipeline_results = pipeline.execute(
-                    cves=self.selected_cves[:max_cves],
-                    force=False,
-                    max_cves=max_cves
-                )
-                
-                progress.update(task, completed=len(self.selected_cves[:max_cves]))
+            # Execute pipeline (progress tracking happens inside pipeline.execute)
+            self.pipeline_results = pipeline.execute(
+                cves=self.selected_cves[:max_cves],
+                force=False,
+                max_cves=max_cves
+            )
             
             console.print(f"[green]✅ Pipeline completed! Processed {len(self.pipeline_results)} CVEs[/green]")
             
