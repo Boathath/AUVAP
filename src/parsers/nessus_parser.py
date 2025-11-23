@@ -53,9 +53,18 @@ class NessusParser:
                 target = report_host.get('name', 'unknown')
                 self.logger.debug(f"Processing host: {target}")
                 
+                # Extract OS info
+                os_info = "unknown"
+                host_properties = report_host.find('HostProperties')
+                if host_properties is not None:
+                    for tag in host_properties.findall('tag'):
+                        if tag.get('name') == 'operating-system':
+                            os_info = tag.text
+                            break
+                
                 # Process each report item (vulnerability/port)
                 for report_item in report_host.findall('ReportItem'):
-                    candidates = self._process_report_item(report_item, target)
+                    candidates = self._process_report_item(report_item, target, os_info)
                     cve_candidates.extend(candidates)
             
             # Deduplicate by (cve_id, target, port)
@@ -71,7 +80,7 @@ class NessusParser:
             self.logger.error(f"Error parsing Nessus file: {e}", exc_info=True)
             return []
     
-    def _process_report_item(self, report_item: Element, target: str) -> List[CVECandidate]:
+    def _process_report_item(self, report_item: Element, target: str, os_info: str = "unknown") -> List[CVECandidate]:
         """Process a single ReportItem and extract CVE candidates"""
         candidates = []
         
@@ -94,6 +103,11 @@ class NessusParser:
         # Extract version from plugin output
         version = self._extract_version(report_item)
         
+        # Extract scan details
+        plugin_output = report_item.findtext('plugin_output', '')
+        description = report_item.findtext('description', '')
+        scan_details = f"Plugin Output:\n{plugin_output}\n\nDescription:\n{description}"[:1000] # Truncate if too long
+        
         # Create CVE candidates for explicitly mentioned CVEs
         for cve_id in plugin_cves:
             candidate = CVECandidate(
@@ -104,7 +118,9 @@ class NessusParser:
                 version=version,
                 severity=severity,
                 scan_source='nessus',
-                confidence=80  # High confidence for explicit CVE mentions
+                confidence=80,  # High confidence for explicit CVE mentions
+                os_info=os_info,
+                scan_details=scan_details
             )
             candidates.append(candidate)
         
@@ -124,7 +140,9 @@ class NessusParser:
                     version=version,
                     severity=severity,
                     scan_source='nessus',
-                    confidence=confidence
+                    confidence=confidence,
+                    os_info=os_info,
+                    scan_details=scan_details
                 )
                 candidates.append(candidate)
         

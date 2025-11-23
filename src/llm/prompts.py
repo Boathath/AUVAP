@@ -31,9 +31,13 @@ If no exact module exists, try similar modules or generic exploitation technique
 
 TARGET INTEL:
 Service: {cve.service} {cve.version or '(version unknown)'}
+OS: {cve.os_info or 'Unknown'}
 CVSS: {cve.cvss_score or 'N/A'}
 Severity: {cve.severity or 'UNKNOWN'}
 Description: {cve.description or 'No description'}
+
+SCAN DETAILS:
+{cve.scan_details or 'No additional scan details available.'}
 
 {tool_guidance}
 

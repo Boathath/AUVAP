@@ -27,6 +27,8 @@ class CVECandidate:
     # Metadata
     scan_source: str = "unknown"   # nessus, nmap, manual
     confidence: int = 50           # 0-100, how confident this CVE applies
+    os_info: Optional[str] = None  # Operating System information
+    scan_details: Optional[str] = None # Additional details from the scan
     
     def __post_init__(self):
         """Validate CVE ID format"""

@@ -56,6 +56,14 @@ class NmapParser:
                 if status is None or status.get('state') != 'up':
                     continue
                 
+                # Extract OS info
+                os_info = "unknown"
+                os_elem = host.find('os')
+                if os_elem is not None:
+                    osmatch = os_elem.find('osmatch')
+                    if osmatch is not None:
+                        os_info = osmatch.get('name', 'unknown')
+                
                 # Process open ports
                 ports = host.find('ports')
                 if ports is not None:
@@ -65,7 +73,7 @@ class NmapParser:
                         if state is None or state.get('state') != 'open':
                             continue
                         
-                        candidates = self._process_port(port, target)
+                        candidates = self._process_port(port, target, os_info)
                         cve_candidates.extend(candidates)
             
             # Deduplicate
@@ -81,7 +89,7 @@ class NmapParser:
             self.logger.error(f"Error parsing Nmap file: {e}", exc_info=True)
             return []
     
-    def _process_port(self, port: Element, target: str) -> List[CVECandidate]:
+    def _process_port(self, port: Element, target: str, os_info: str = "unknown") -> List[CVECandidate]:
         """Process a single port and extract CVE candidates"""
         candidates = []
         
@@ -95,6 +103,13 @@ class NmapParser:
         if not service_name or port_num == '0':
             return candidates
         
+        # Extract scan details from scripts
+        scan_details = ""
+        for script in port.findall('script'):
+            script_id = script.get('id', '')
+            output = script.get('output', '')
+            scan_details += f"Script: {script_id}\nOutput: {output}\n\n"
+        
         # Extract CVEs from NSE scripts
         script_cves = self._extract_cves_from_scripts(port)
         
@@ -107,7 +122,9 @@ class NmapParser:
                 service=service_name,
                 version=version,
                 scan_source='nmap',
-                confidence=85  # High confidence for script-detected CVEs
+                confidence=85,  # High confidence for script-detected CVEs
+                os_info=os_info,
+                scan_details=scan_details
             )
             candidates.append(candidate)
         
@@ -126,7 +143,9 @@ class NmapParser:
                     service=service_name,
                     version=version,
                     scan_source='nmap',
-                    confidence=confidence
+                    confidence=confidence,
+                    os_info=os_info,
+                    scan_details=scan_details
                 )
                 candidates.append(candidate)
         
