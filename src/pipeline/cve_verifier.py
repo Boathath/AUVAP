@@ -88,7 +88,7 @@ class CVEVerifier:
             evaluation = self._evaluate_result_enhanced(
                 cve, plan["tool"], tool_result, plan["expected_result"], model_name
             )
-            
+
             # Extract pentest attempt information from pattern matching
             pattern_result = self._check_exploit_patterns(tool_result.output, plan["tool"])
             evaluation["pentest_attempted"] = pattern_result.get("pentest_attempted", False)
@@ -155,7 +155,7 @@ class CVEVerifier:
                 "pentest_attempted": evaluation.get("pentest_attempted", False),
                 "pentest_failed_reasons": evaluation.get("pentest_failed_reasons", []),
             }
-            
+
             # Add detailed Metasploit execution info if available
             if tool_result.metadata and plan["tool"] == "metasploit_exploit":
                 result["metasploit_details"] = {
@@ -339,11 +339,11 @@ class CVEVerifier:
         """
         self.logger.debug(f"Checking exploit patterns for tool: {tool_name}")
         self.logger.debug(f"Tool output length: {len(output) if output else 0}")
-        
+
         if not output:
             self.logger.debug(f"No output provided for tool {tool_name}")
-        self.logger.debug(f"No patterns matched for tool {tool_name}, returning pentest_attempted=False")
-        return {"matched": False, "pentest_attempted": False, "pentest_failed_reasons": []}
+            self.logger.debug(f"No patterns matched for tool {tool_name}, returning pentest_attempted=False")
+            return {"matched": False, "pentest_attempted": False, "pentest_failed_reasons": []}
 
         output_lower = output.lower()
         evidence: List[str] = []
