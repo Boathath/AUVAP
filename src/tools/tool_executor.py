@@ -97,6 +97,10 @@ class ToolExecutor:
         log_audit_event("tool_execution", audit_data)
         
         return result
+
+    def get_tool(self, tool_name: str) -> Optional[Any]:
+        """Get direct access to a tool instance"""
+        return self.tools.get(tool_name)
     
     def get_available_tools(self) -> List[str]:
         """Return list of available tool names"""

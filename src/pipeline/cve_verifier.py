@@ -139,6 +139,11 @@ class CVEVerifier:
             # Step 5: Store result in RAG
             self._report_progress("storing", cve.cve_id, "")
             if self.rag_manager:
+                # Extract module used if applicable
+                module_used = None
+                if plan["tool"] == "metasploit_exploit":
+                    module_used = tool_result.metadata.get("module") if tool_result.metadata else plan["params"].get("module")
+
                 self.rag_manager.add_verification_result(
                     cve_id=cve.cve_id,
                     target=cve.get_target_string(),
@@ -147,6 +152,7 @@ class CVEVerifier:
                     metadata={
                         "verdict": evaluation["verdict"],
                         "confidence": evaluation["confidence"],
+                        "module_used": module_used
                     },
                 )
 
@@ -211,8 +217,48 @@ class CVEVerifier:
             }
 
     def _generate_plan(self, cve: CVECandidate, model_name: Optional[str]) -> dict:
-        """Generate exploitation plan via LLM"""
+        """Generate exploitation plan via LLM with MSF search and RAG caching"""
+        
+        # 1. Check RAG for verified module (Cache Hit)
+        if self.rag_manager:
+            verified_module = self.rag_manager.get_verified_module(cve.cve_id)
+            if verified_module:
+                self.logger.info(f"RAG Cache Hit: Found verified module {verified_module} for {cve.cve_id}")
+                return {
+                    "tool": "metasploit_exploit",
+                    "params": {
+                        "module": verified_module,
+                        "target": cve.target,
+                        "port": cve.port,
+                        "payload": "generic/shell_reverse_tcp"
+                    },
+                    "rationale": f"Using previously verified module {verified_module} from RAG cache.",
+                    "expected_result": "Shell session established"
+                }
+
+        # 2. Search Metasploit for modules (if not in cache)
+        msf_context = ""
+        try:
+            msf_tool = self.tool_executor.get_tool('metasploit_exploit')
+            if msf_tool:
+                # Search by CVE ID
+                self.logger.info(f"Searching Metasploit for {cve.cve_id}...")
+                modules = msf_tool.search_modules(cve.cve_id)
+                
+                if modules:
+                    msf_context = "\n\nAvailable Metasploit Modules found in local search:\n"
+                    for mod in modules[:10]: # Limit to top 10
+                        msf_context += f"- {mod['name']}: {mod.get('description', 'No description')}\n"
+                else:
+                    msf_context = "\n\nNo Metasploit modules found matching this CVE in local search."
+        except Exception as e:
+            self.logger.warning(f"Failed to search Metasploit modules: {e}")
+
         prompt = PromptTemplates.plan_exploitation(cve)
+        
+        if msf_context:
+            prompt += msf_context
+            prompt += "\n\nIMPORTANT: Prefer using one of the Available Metasploit Modules listed above if relevant."
 
         try:
             response_str = self.llm_manager.call_with_rag(

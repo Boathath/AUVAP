@@ -364,3 +364,18 @@ class RAGManager:
             query=query,
             n_results=n_results
         )
+
+    def get_verified_module(self, cve_id: str) -> Optional[str]:
+        """Retrieve a previously verified module for a CVE."""
+        results = self.vector_store.search(
+            collection_name=self.VERIFICATION_COLLECTION,
+            query=cve_id,
+            n_results=5,
+            filter_metadata={"cve_id": cve_id, "success": True}
+        )
+        
+        for res in results:
+            meta = res.get('metadata', {})
+            if meta.get('success') and meta.get('module_used'):
+                return meta.get('module_used')
+        return None

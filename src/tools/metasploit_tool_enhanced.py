@@ -412,3 +412,47 @@ class MetasploitToolEnhanced(Tool):
                 return False
         except Exception:
             return False
+
+    def search_modules(self, query: str) -> list:
+        """Search for Metasploit modules matching the query"""
+        try:
+            self._connect()
+            if not self.client:
+                return []
+            
+            # Use RPC call for structured results if possible
+            try:
+                # The standard method is module.search
+                res = self.client.call('module.search', [query])
+                if res and 'modules' in res:
+                    return res['modules']
+            except Exception as rpc_error:
+                self.logger.debug(f"RPC search failed, falling back to console: {rpc_error}")
+            
+            # Fallback to console search
+            console = self.client.consoles.console()
+            console.write(f"search {query}\n")
+            
+            # Wait for output
+            time.sleep(2)
+            output = console.read()
+            
+            # Parse console output (simplified)
+            modules = []
+            if output and isinstance(output, str):
+                for line in output.split('\n'):
+                    line = line.strip()
+                    if line.startswith('exploit/') or line.startswith('auxiliary/'):
+                        parts = line.split()
+                        if len(parts) > 0:
+                            modules.append({
+                                'name': parts[0],
+                                'description': ' '.join(parts[1:]) if len(parts) > 1 else 'No description',
+                                'type': parts[0].split('/')[0]
+                            })
+            
+            return modules
+
+        except Exception as e:
+            self.logger.error(f"Search failed: {e}")
+            return []
