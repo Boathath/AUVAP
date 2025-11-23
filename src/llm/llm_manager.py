@@ -24,8 +24,7 @@ import re
 from typing import Any, Dict, List, Optional, Union
 
 try:
-    from litellm import completion, acompletion
-    from litellm.utils import get_valid_models
+    from litellm import acompletion, completion
 
     LITELLM_AVAILABLE = True
 except ImportError:
@@ -46,11 +45,11 @@ if TYPE_CHECKING:
 class LLMManager:
     """Manages LLM interactions with flexible provider configuration and fallback support."""
 
-    def __init__(self, rag_manager: Optional[Any] = None, model_config: Optional[Dict[str, Any]] = None):
+    def __init__(
+        self, rag_manager: Optional[Any] = None, model_config: Optional[Dict[str, Any]] = None
+    ):
         if not LITELLM_AVAILABLE:
-            raise ImportError(
-                "LiteLLM not installed. Install with: pip install litellm"
-            )
+            raise ImportError("LiteLLM not installed. Install with: pip install litellm")
 
         # Use provided config or fall back to global config
         self.config = model_config or config.get_llm_config()
@@ -60,11 +59,11 @@ class LLMManager:
         # Get model configuration with enhanced flexibility
         self.default_model = self.config.get("default_model", "gpt-3.5-turbo")
         self.fallback_models = self.config.get("fallback_models", [self.default_model])
-        
+
         # Global settings
         self.global_settings = self.config.get("global_settings", {})
         self.retry_config = self.config.get("retry", {"max_retries": 3, "retry_delay": 1})
-        
+
         # Initialize model registry
         self.model_registry = self._build_model_registry()
 
@@ -73,39 +72,44 @@ class LLMManager:
         logger.debug(f"Registered {len(self.model_registry)} model configurations")
 
     def _build_model_registry(self) -> Dict[str, Dict[str, Any]]:
-        """Build a registry of all available model configurations."""
-        registry = {}
+        """Build a registry of all available model configurations.
         
-        # Load from models section
+        Simple format: {"models": {"model-name": {...config}}}
+        """
+        registry = {}
+
+        # Load from models section only - simple and clear
         models_config = self.config.get("models", {})
         for model_name, model_config in models_config.items():
             registry[model_name] = self._normalize_model_config(model_name, model_config)
-        
-        # Load from provider sections (alternative format)
-        providers = self.config.get("providers", {})
-        for provider_name, provider_config in providers.items():
-            if "models" in provider_config:
-                for model_name, model_config in provider_config["models"].items():
-                    full_model_name = f"{provider_name}/{model_name}"
-                    registry[full_model_name] = self._normalize_model_config(full_model_name, model_config, provider_name)
-        
+
         return registry
 
-    def _normalize_model_config(self, model_name: str, model_config: Dict[str, Any], provider: Optional[str] = None) -> Dict[str, Any]:
+    def _normalize_model_config(
+        self, model_name: str, model_config: Dict[str, Any], provider: Optional[str] = None
+    ) -> Dict[str, Any]:
         """Normalize model configuration to LiteLLM format."""
         normalized = {
             "model": model_name,
             "provider": model_config.get("provider", provider),
-            "temperature": model_config.get("temperature", self.global_settings.get("temperature", 0.7)),
-            "max_tokens": model_config.get("max_tokens", self.global_settings.get("max_tokens", 2000)),
+            "temperature": model_config.get(
+                "temperature", self.global_settings.get("temperature", 0.7)
+            ),
+            "max_tokens": model_config.get(
+                "max_tokens", self.global_settings.get("max_tokens", 2000)
+            ),
             "top_p": model_config.get("top_p", self.global_settings.get("top_p")),
-            "frequency_penalty": model_config.get("frequency_penalty", self.global_settings.get("frequency_penalty")),
-            "presence_penalty": model_config.get("presence_penalty", self.global_settings.get("presence_penalty")),
+            "frequency_penalty": model_config.get(
+                "frequency_penalty", self.global_settings.get("frequency_penalty")
+            ),
+            "presence_penalty": model_config.get(
+                "presence_penalty", self.global_settings.get("presence_penalty")
+            ),
             "stop": model_config.get("stop", self.global_settings.get("stop")),
             "stream": model_config.get("stream", self.global_settings.get("stream", False)),
             "timeout": model_config.get("timeout", self.global_settings.get("timeout", 600)),
         }
-        
+
         # API configuration
         if "api_key" in model_config:
             normalized["api_key"] = model_config["api_key"]
@@ -113,26 +117,28 @@ class LLMManager:
             normalized["api_base"] = model_config["api_base"]
         if "api_version" in model_config:
             normalized["api_version"] = model_config["api_version"]
-        
+
         # Custom headers
         if "headers" in model_config:
             normalized["headers"] = model_config["headers"]
-        
+
         # Provider-specific settings
         if "organization" in model_config:
             normalized["organization"] = model_config["organization"]
         if "project" in model_config:
             normalized["project"] = model_config["project"]
-        
+
         # Model-specific metadata
-        normalized.update({
-            "priority": model_config.get("priority", 999),
-            "supports_json": model_config.get("supports_json", True),
-            "supports_streaming": model_config.get("supports_streaming", True),
-            "cost_per_1k_input": model_config.get("cost_per_1k_input"),
-            "cost_per_1k_output": model_config.get("cost_per_1k_output"),
-        })
-        
+        normalized.update(
+            {
+                "priority": model_config.get("priority", 999),
+                "supports_json": model_config.get("supports_json", True),
+                "supports_streaming": model_config.get("supports_streaming", True),
+                "cost_per_1k_input": model_config.get("cost_per_1k_input"),
+                "cost_per_1k_output": model_config.get("cost_per_1k_output"),
+            }
+        )
+
         return normalized
 
     def register_model(self, model_name: str, model_config: Dict[str, Any]) -> None:
@@ -150,8 +156,11 @@ class LLMManager:
     def list_models(self, provider: Optional[str] = None) -> List[str]:
         """List all available models, optionally filtered by provider."""
         if provider:
-            return [name for name, config in self.model_registry.items() 
-                   if config.get("provider") == provider]
+            return [
+                name
+                for name, config in self.model_registry.items()
+                if config.get("provider") == provider
+            ]
         return list(self.model_registry.keys())
 
     def get_model_info(self, model_name: str) -> Optional[Dict[str, Any]]:
@@ -182,7 +191,7 @@ class LLMManager:
         max_tokens: Optional[int] = None,
         json_mode: bool = False,
         stream: bool = False,
-        **kwargs
+        **kwargs,
     ) -> Union[str, Any]:
         """
         Call LLM with automatic fallback and flexible configuration.
@@ -215,7 +224,7 @@ class LLMManager:
                     max_tokens=max_tokens,
                     json_mode=json_mode,
                     stream=stream,
-                    **kwargs
+                    **kwargs,
                 )
 
                 if response:
@@ -237,7 +246,7 @@ class LLMManager:
         max_tokens: Optional[int] = None,
         json_mode: bool = False,
         stream: bool = False,
-        **kwargs
+        **kwargs,
     ) -> Union[str, Any]:
         """
         Async call LLM with automatic fallback.
@@ -270,7 +279,7 @@ class LLMManager:
                     max_tokens=max_tokens,
                     json_mode=json_mode,
                     stream=stream,
-                    **kwargs
+                    **kwargs,
                 )
 
                 if response:
@@ -282,6 +291,206 @@ class LLMManager:
                 continue
 
         raise RuntimeError(f"All models failed. Tried: {', '.join(models_to_try)}")
+
+    def _call_model(
+        self,
+        model_name: str,
+        prompt: str,
+        system_prompt: Optional[str] = None,
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+        json_mode: bool = False,
+        stream: bool = False,
+        **kwargs,
+    ) -> Union[str, Any]:
+        """Call a specific model using LiteLLM with enhanced configuration."""
+        # Get model config from registry
+        model_config = self.model_registry.get(model_name)
+        if not model_config:
+            raise ValueError(f"No configuration found for model: {model_name}")
+
+        # Build messages
+        messages = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
+
+        # Build base kwargs from model config
+        call_kwargs: Dict[str, Any] = {
+            "model": model_name,
+            "messages": messages,
+            "temperature": (
+                temperature if temperature is not None else model_config.get("temperature", 0.7)
+            ),
+            "max_tokens": (
+                max_tokens if max_tokens is not None else model_config.get("max_tokens", 2000)
+            ),
+        }
+
+        # Add optional parameters from model config
+        optional_params = ["top_p", "frequency_penalty", "presence_penalty", "stop", "timeout"]
+        for param in optional_params:
+            if param in model_config and model_config[param] is not None:
+                call_kwargs[param] = model_config[param]
+
+        # Add user-provided kwargs (override model config)
+        call_kwargs.update(kwargs)
+
+        # Handle API configuration
+        self._apply_api_config(call_kwargs, model_config)
+
+        # Request JSON mode if supported
+        if json_mode and model_config.get("supports_json", True):
+            call_kwargs["response_format"] = {"type": "json_object"}
+
+        # Add custom headers
+        if "headers" in model_config:
+            call_kwargs["extra_headers"] = model_config["headers"]
+
+        # Call LiteLLM with retry logic
+        if not completion:
+            raise RuntimeError("LiteLLM completion function not available")
+
+        logger.debug(f"Calling {model_name} with {len(messages)} messages")
+
+        max_retries = self.retry_config.get("max_retries", 3)
+        retry_delay = self.retry_config.get("retry_delay", 1)
+
+        for attempt in range(max_retries + 1):
+            try:
+                response = completion(**call_kwargs)  # type: ignore
+
+                # Extract response text with fallback
+                if stream:
+                    return response  # Return streaming generator
+                else:
+                    return self._extract_response_content(response, model_name)
+
+            except Exception as e:
+                if attempt < max_retries:
+                    logger.warning(
+                        f"Model {model_name} attempt {attempt + 1} failed: {e}, "
+                        f"retrying in {retry_delay}s..."
+                    )
+                    import time
+
+                    time.sleep(retry_delay)
+                    retry_delay *= 2  # Exponential backoff
+                else:
+                    raise
+
+        # This should never be reached, but add for type checker
+        raise RuntimeError(f"Unexpected error in _call_model for {model_name}")
+
+    async def _acall_model(
+        self,
+        model_name: str,
+        prompt: str,
+        system_prompt: Optional[str] = None,
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+        json_mode: bool = False,
+        stream: bool = False,
+        **kwargs,
+    ) -> Union[str, Any]:
+        """Async call a specific model using LiteLLM."""
+        # Get model config from registry
+        model_config = self.model_registry.get(model_name)
+        if not model_config:
+            raise ValueError(f"No configuration found for model: {model_name}")
+
+        # Build messages
+        messages = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
+
+        # Build base kwargs from model config
+        call_kwargs: Dict[str, Any] = {
+            "model": model_name,
+            "messages": messages,
+            "temperature": (
+                temperature if temperature is not None else model_config.get("temperature", 0.7)
+            ),
+            "max_tokens": (
+                max_tokens if max_tokens is not None else model_config.get("max_tokens", 2000)
+            ),
+        }
+
+        # Add optional parameters from model config
+        optional_params = ["top_p", "frequency_penalty", "presence_penalty", "stop", "timeout"]
+        for param in optional_params:
+            if param in model_config and model_config[param] is not None:
+                call_kwargs[param] = model_config[param]
+
+        # Add user-provided kwargs (override model config)
+        call_kwargs.update(kwargs)
+
+        # Handle API configuration
+        self._apply_api_config(call_kwargs, model_config)
+
+        # Request JSON mode if supported
+        if json_mode and model_config.get("supports_json", True):
+            call_kwargs["response_format"] = {"type": "json_object"}
+
+        # Add custom headers
+        if "headers" in model_config:
+            call_kwargs["extra_headers"] = model_config["headers"]
+
+        # Call LiteLLM async
+        if not acompletion:
+            raise RuntimeError("LiteLLM acompletion function not available")
+
+        logger.debug(f"Async calling {model_name} with {len(messages)} messages")
+
+        max_retries = self.retry_config.get("max_retries", 3)
+        retry_delay = self.retry_config.get("retry_delay", 1)
+
+        for attempt in range(max_retries + 1):
+            try:
+                response = await acompletion(**call_kwargs)  # type: ignore
+
+                # Extract response text with fallback
+                if stream:
+                    return response  # Return streaming generator
+                else:
+                    return self._extract_response_content(response, model_name)
+
+            except Exception as e:
+                if attempt < max_retries:
+                    logger.warning(
+                        f"Model {model_name} attempt {attempt + 1} failed: {e}, "
+                        f"retrying in {retry_delay}s..."
+                    )
+                    import asyncio
+
+                    await asyncio.sleep(retry_delay)
+                    retry_delay *= 2  # Exponential backoff
+                else:
+                    raise
+
+        # This should never be reached, but add for type checker
+        raise RuntimeError(f"Unexpected error in _acall_model for {model_name}")
+
+    def _apply_api_config(self, call_kwargs: Dict[str, Any], model_config: Dict[str, Any]) -> None:
+        """Apply API configuration to call kwargs."""
+        # Handle API key with environment variable substitution
+        if "api_key" in model_config:
+            api_key = model_config["api_key"]
+            if isinstance(api_key, str) and api_key.startswith("${") and api_key.endswith("}"):
+                env_var = api_key[2:-1]
+                api_key = os.getenv(env_var)
+                if not api_key:
+                    raise ValueError(f"Environment variable {env_var} not set")
+
+            if api_key and api_key not in ["YOUR_OPENAI_API_KEY", "YOUR_ANTHROPIC_API_KEY"]:
+                call_kwargs["api_key"] = api_key
+
+        # Add API configuration
+        api_configs = ["api_base", "api_version", "organization", "project"]
+        for api_config in api_configs:
+            if api_config in model_config and model_config[api_config] is not None:
+                call_kwargs[api_config] = model_config[api_config]
 
     def _extract_response_content(self, response: Any, model_name: str) -> str:
         """Extract content from LiteLLM response with fallback handling."""
@@ -300,66 +509,6 @@ class LLMManager:
         except Exception as e:
             logger.warning(f"Failed to extract response from {model_name}: {e}")
             return ""
-
-    def _call_model(
-        self,
-        model_name: str,
-        prompt: str,
-        system_prompt: Optional[str] = None,
-        temperature: Optional[float] = None,
-        max_tokens: Optional[int] = None,
-        json_mode: bool = False,
-    ) -> str:
-        """Call a specific model using LiteLLM."""
-        # Get model config
-        model_config = config.get_model_config(model_name)
-        if not model_config:
-            raise ValueError(f"No configuration found for model: {model_name}")
-
-        # Build messages
-        messages = []
-        if system_prompt:
-            messages.append({"role": "system", "content": system_prompt})
-        messages.append({"role": "user", "content": prompt})
-
-        # Build kwargs
-        kwargs: Dict[str, Any] = {
-            "model": model_name,
-            "messages": messages,
-            "temperature": temperature or model_config.get("temperature", 0.1),
-            "max_tokens": max_tokens or model_config.get("max_tokens", 2000),
-        }
-
-        # Add API key if needed
-        if "api_key" in model_config:
-            api_key = model_config["api_key"]
-            # Handle environment variable substitution
-            if isinstance(api_key, str) and api_key.startswith("${") and api_key.endswith("}"):
-                env_var = api_key[2:-1]
-                api_key = os.getenv(env_var)
-                if not api_key:
-                    raise ValueError(f"Environment variable {env_var} not set")
-            
-            if api_key and api_key not in ["YOUR_OPENAI_API_KEY", "YOUR_ANTHROPIC_API_KEY"]:
-                kwargs["api_key"] = api_key
-
-        # Add API base for Ollama
-        if "api_base" in model_config:
-            kwargs["api_base"] = model_config["api_base"]
-
-        # Request JSON mode if supported
-        if json_mode:
-            kwargs["response_format"] = {"type": "json_object"}
-
-        # Call LiteLLM
-        if not completion:
-            raise RuntimeError("LiteLLM completion function not available")
-
-        logger.debug(f"Calling {model_name} with {len(messages)} messages")
-        response = completion(**kwargs)  # type: ignore
-
-        # Extract response text with fallback
-        return self._extract_response_content(response, model_name)
 
     def call_with_rag(
         self,
@@ -396,21 +545,6 @@ class LLMManager:
 
         # Get relevant context
         logger.debug("Retrieving RAG context...")
-        # Note: get_relevant_context returns a string in the current implementation,
-        # but the prompt implies it returns a list of dicts.
-        # The existing get_relevant_context in RAGManager returns a formatted string.
-        # However, the prompt asks to implement _format_rag_context.
-        # Let's check RAGManager.get_relevant_context again.
-        # It returns a string: return "\n".join(contexts)
-
-        # So I will use the existing get_relevant_context which returns a string.
-        # But to follow the prompt strictly, I should probably use _format_rag_context
-        # if I can get raw results.
-        # RAGManager.get_relevant_context does the formatting internally.
-        # I will stick to using RAGManager.get_relevant_context as it is implemented,
-        # but I will add _format_rag_context as a helper if I ever need to format raw list.
-        # Actually, let's just use the string returned by RAGManager.
-
         context_str = manager.get_relevant_context(
             query=prompt, cve_id=cve_id, n_results=self.config.get("rag_context_k", 5)
         )
@@ -488,7 +622,7 @@ class LLMManager:
 
         try:
             parsed = json.loads(json_str)
-            
+
             # Ensure we got a dictionary, not a primitive
             if not isinstance(parsed, dict):
                 logger.warning(
@@ -497,10 +631,8 @@ class LLMManager:
                 raise ValueError(
                     f"Expected JSON object/dictionary, got {type(parsed).__name__}: {parsed}"
                 )
-            
-            logger.debug(
-                f"Successfully parsed JSON with {len(parsed)} keys: {list(parsed.keys())}"
-            )
+
+            logger.debug(f"Successfully parsed JSON with {len(parsed)} keys: {list(parsed.keys())}")
             return parsed
         except json.JSONDecodeError as e:
             logger.error(f"Failed to parse JSON response: {e}")
@@ -509,16 +641,15 @@ class LLMManager:
 
             # Check if response is just a boolean or number without JSON structure
             response_lower = original_response.strip().lower()
-            if response_lower in ['true', 'false', 'yes', 'no', '1', '0']:
+            if response_lower in ["true", "false", "yes", "no", "1", "0"]:
                 raise ValueError(
-                    f"LLM returned primitive value instead of JSON object: {original_response.strip()}"
+                    "LLM returned primitive value instead of JSON object: "
+                    f"{original_response.strip()}"
                 )
 
             # Provide more helpful error message
             if "Expecting property name" in str(e):
-                raise ValueError(
-                    f"Invalid JSON format - missing quotes around property names: {e}"
-                )
+                raise ValueError(f"Invalid JSON format - missing quotes around property names: {e}")
             elif "Expecting ':' delimiter" in str(e):
                 raise ValueError(f"Invalid JSON format - missing colon delimiter: {e}")
             elif "Unterminated string" in str(e):
@@ -539,9 +670,7 @@ class LLMManager:
         test_model = model or self.default_model
 
         try:
-            response = self.call(
-                prompt="Respond with 'OK'", model=test_model, max_tokens=10
-            )
+            response = self.call(prompt="Respond with 'OK'", model=test_model, max_tokens=10)
 
             if response and "OK" in response.upper():
                 logger.info(f"Connection test passed for {test_model}")
@@ -580,7 +709,7 @@ class LLMManager:
         for model_name in models_to_try:
             try:
                 # Get model config
-                model_config = config.get_model_config(model_name)
+                model_config = self.model_registry.get(model_name)
                 if not model_config:
                     logger.warning(f"No configuration found for model: {model_name}")
                     continue
@@ -593,26 +722,16 @@ class LLMManager:
                     "max_tokens": max_tokens or model_config.get("max_tokens", 2000),
                 }
 
-                # Add API key if needed
-                if "api_key" in model_config:
-                    api_key = model_config["api_key"]
-                    # Handle environment variable substitution
-                    if isinstance(api_key, str) and api_key.startswith("${") and api_key.endswith("}"):
-                        env_var = api_key[2:-1]
-                        api_key = os.getenv(env_var)
-                        if not api_key:
-                            raise ValueError(f"Environment variable {env_var} not set")
-                    
-                    if api_key and api_key not in ["YOUR_OPENAI_API_KEY", "YOUR_ANTHROPIC_API_KEY"]:
-                        kwargs["api_key"] = api_key
-
-                # Add API base for Ollama
-                if "api_base" in model_config:
-                    kwargs["api_base"] = model_config["api_base"]
+                # Handle API configuration
+                self._apply_api_config(kwargs, model_config)
 
                 # Request JSON mode if supported
-                if json_mode:
+                if json_mode and model_config.get("supports_json", True):
                     kwargs["response_format"] = {"type": "json_object"}
+
+                # Add custom headers
+                if "headers" in model_config:
+                    kwargs["extra_headers"] = model_config["headers"]
 
                 # Call LiteLLM
                 if not completion:
