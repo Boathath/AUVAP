@@ -319,6 +319,20 @@ class MetasploitToolEnhanced(Tool):
             output += f"\n=== FAILURE ANALYSIS ===\n"
             output += failure_analysis
             
+            commands = [
+                f"use {module_path}",
+                f"set RHOSTS {target}",
+                f"set RPORT {port}",
+                f"set PAYLOAD {payload}"
+            ]
+            
+            if 'lhost' in params:
+                commands.append(f"set LHOST {params['lhost']}")
+            if 'lport' in params:
+                commands.append(f"set LPORT {params['lport']}")
+                
+            commands.append("exploit")
+            
             return ToolResult(
                 success=session_count > 0,
                 output=output,
@@ -328,7 +342,13 @@ class MetasploitToolEnhanced(Tool):
                     "tool_name": "metasploit_exploit",
                     "exploit_output": exploit_output,
                     "failure_analysis": failure_analysis,
-                    "sessions_established": session_count
+                    "sessions_established": session_count,
+                    "module": module_path,
+                    "payload": payload,
+                    "target": target,
+                    "port": port,
+                    "metasploit_commands": commands,
+                    "parameters_sent": params
                 }
             )
         
