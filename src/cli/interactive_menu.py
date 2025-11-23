@@ -489,12 +489,17 @@ class InteractiveMenu:
                     "dry_run": True  # Assume dry-run for safety
                 }
                 
-                # Add verdict counts to summary
+                # Add verdict counts to summary with proper keys for reporters
                 verdict_counts = {}
                 for result in self.pipeline_results:
                     verdict = result.get('verdict', 'UNKNOWN')
                     verdict_counts[verdict] = verdict_counts.get(verdict, 0) + 1
-                summary.update(verdict_counts)
+                
+                # Map verdict counts to expected report keys
+                summary['exploited'] = verdict_counts.get('EXPLOITED', 0)
+                summary['confirmed'] = verdict_counts.get('CONFIRMED', 0)
+                summary['false_positives'] = verdict_counts.get('FALSE_POSITIVE', 0)
+                summary['errors'] = verdict_counts.get('ERROR', 0)
                 
                 # Generate reports
                 report_paths = report_gen.generate_report(

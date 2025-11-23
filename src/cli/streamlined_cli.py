@@ -346,16 +346,22 @@ class StreamlinedCLI:
                 "source_file": str(self.current_file) if self.current_file else "streamlined",
                 "llm_provider": self.llm_config.get('provider'),
                 "llm_model": self.llm_config.get('model'),
+                "model": self.llm_config.get('model'),  # For reporter compatibility
                 "timestamp": datetime.now().isoformat(),
                 "dry_run": True
             }
             
-            # Add verdict counts
+            # Add verdict counts with proper keys for reporters
             verdict_counts = {}
             for result in self.pipeline_results:
                 verdict = result.get('verdict', 'UNKNOWN')
                 verdict_counts[verdict] = verdict_counts.get(verdict, 0) + 1
-            summary.update(verdict_counts)
+            
+            # Map verdict counts to expected report keys
+            summary['exploited'] = verdict_counts.get('EXPLOITED', 0)
+            summary['confirmed'] = verdict_counts.get('CONFIRMED', 0)
+            summary['false_positives'] = verdict_counts.get('FALSE_POSITIVE', 0)
+            summary['errors'] = verdict_counts.get('ERROR', 0)
             
             # Generate reports
             report_paths = report_gen.generate_report(
