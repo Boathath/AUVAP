@@ -316,8 +316,17 @@ class LLMManager:
         messages.append({"role": "user", "content": prompt})
 
         # Build base kwargs from model config
+        # Construct proper LiteLLM model name using provider
+        provider = model_config.get("provider")
+        if provider and not model_name.startswith(f"{provider}/"):
+            # Extract base model name (remove any existing provider prefix)
+            base_model = model_name.split("/")[-1] if "/" in model_name else model_name
+            litellm_model_name = f"{provider}/{base_model}"
+        else:
+            litellm_model_name = model_name
+            
         call_kwargs: Dict[str, Any] = {
-            "model": model_name,
+            "model": litellm_model_name,
             "messages": messages,
             "temperature": (
                 temperature if temperature is not None else model_config.get("temperature", 0.7)
@@ -406,8 +415,17 @@ class LLMManager:
         messages.append({"role": "user", "content": prompt})
 
         # Build base kwargs from model config
+        # Construct proper LiteLLM model name using provider
+        provider = model_config.get("provider")
+        if provider and not model_name.startswith(f"{provider}/"):
+            # Extract base model name (remove any existing provider prefix)
+            base_model = model_name.split("/")[-1] if "/" in model_name else model_name
+            litellm_model_name = f"{provider}/{base_model}"
+        else:
+            litellm_model_name = model_name
+            
         call_kwargs: Dict[str, Any] = {
-            "model": model_name,
+            "model": litellm_model_name,
             "messages": messages,
             "temperature": (
                 temperature if temperature is not None else model_config.get("temperature", 0.7)

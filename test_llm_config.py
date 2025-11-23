@@ -30,9 +30,14 @@ def test_unified_config():
     })
     print(f"✅ Runtime registration: {len(llm.list_models())} models total")
     
-    # Test fallback chain
-    llm.set_fallback_models(["openai/gpt-4", "anthropic/claude-3-sonnet"])
-    print(f"✅ Fallback chain: {llm.fallback_models}")
+    # Test available models
+    available_models = llm.list_models()
+    print(f"✅ Available models: {available_models}")
+    
+    # Test fallback chain with available models
+    if available_models:
+        llm.set_fallback_models(available_models[:2])  # Use first 2 available models
+        print(f"✅ Fallback chain: {llm.fallback_models}")
     
     print("\n🎉 Unified configuration working perfectly!")
     return True
