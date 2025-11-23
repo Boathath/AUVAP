@@ -30,6 +30,7 @@ class RAGManager:
         self.FALSE_POSITIVE_COLLECTION = "false_positives"
         self.SESSION_COLLECTION = "sessions"
         self.LLM_HISTORY_COLLECTION = "llm_history"
+        self.METASPLOIT_MODULES_COLLECTION = "metasploit_modules"
         
         logger.debug("RAGManager initialized")
     
@@ -233,6 +234,43 @@ class RAGManager:
             for result in fp_results:
                 contexts.append(f"- {result['document']}")
         
+        # Search Metasploit modules
+        msf_results = []
+        seen_docs = set()
+        
+        # 1. Search by CVE ID if available (high priority)
+        if cve_id and cve_id.lower() != "unknown":
+            cve_results = self.vector_store.search(
+                collection_name=self.METASPLOIT_MODULES_COLLECTION,
+                query=cve_id,
+                n_results=5
+            )
+            for res in cve_results:
+                if res['document'] not in seen_docs:
+                    msf_results.append(res)
+                    seen_docs.add(res['document'])
+        
+        # 2. Search by general query (lower priority)
+        # Only if we don't have enough results
+        if len(msf_results) < n_results:
+            general_results = self.vector_store.search(
+                collection_name=self.METASPLOIT_MODULES_COLLECTION,
+                query=query,
+                n_results=n_results
+            )
+            for res in general_results:
+                if res['document'] not in seen_docs:
+                    msf_results.append(res)
+                    seen_docs.add(res['document'])
+        
+        # Limit to n_results
+        msf_results = msf_results[:n_results]
+        
+        if msf_results:
+            contexts.append("\n## Available Metasploit Modules:")
+            for result in msf_results:
+                contexts.append(f"- {result['document']}")
+        
         if not contexts:
             return "No relevant context found."
         
@@ -287,3 +325,42 @@ class RAGManager:
         )
         
         return results
+    
+    def add_metasploit_module(
+        self,
+        module_name: str,
+        description: str,
+        rank: str,
+        metadata: Optional[Dict[str, Any]] = None
+    ) -> None:
+        """Store Metasploit module info in RAG."""
+        # Create a unique ID for the module
+        doc_id = f"msf_module_{module_name.replace('/', '_')}"
+        
+        # Create a rich text representation for semantic search
+        text = f"Metasploit Module: {module_name}\nDescription: {description}\nRank: {rank}"
+        
+        doc_metadata = {
+            "module_name": module_name,
+            "rank": rank,
+            "type": "exploit" if "exploit" in module_name else "auxiliary",
+            "timestamp": datetime.utcnow().isoformat(),
+            **(metadata or {})
+        }
+        
+        self.vector_store.add_document(
+            collection_name=self.METASPLOIT_MODULES_COLLECTION,
+            doc_id=doc_id,
+            text=text,
+            metadata=doc_metadata
+        )
+        
+        logger.debug(f"Added Metasploit module {module_name}")
+
+    def search_metasploit_modules(self, query: str, n_results: int = 5) -> List[Dict[str, Any]]:
+        """Search for relevant Metasploit modules."""
+        return self.vector_store.search(
+            collection_name=self.METASPLOIT_MODULES_COLLECTION,
+            query=query,
+            n_results=n_results
+        )

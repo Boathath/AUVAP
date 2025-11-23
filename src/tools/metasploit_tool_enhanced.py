@@ -226,7 +226,19 @@ class MetasploitToolEnhanced(Tool):
             payload = params.get('payload', 'generic/shell_reverse_tcp')
             
             # Load exploit module
-            exploit = self.client.modules.use('exploit', module_path)
+            try:
+                exploit = self.client.modules.use('exploit', module_path)
+            except Exception as e:
+                self.logger.error(f"Failed to load module {module_path}: {e}")
+                return ToolResult(
+                    success=False,
+                    output="",
+                    error=f"Failed to load Metasploit module '{module_path}'. It may not exist.",
+                    metadata={
+                        "execution_time": time.time() - start_time,
+                        "tool_name": "metasploit_exploit"
+                    }
+                )
             
             # Set required options
             exploit['RHOSTS'] = target

@@ -85,6 +85,12 @@ IMPORTANT: Verify actual service on target port before selecting module!
 - MySQL (3306) ≠ Most RCE exploits
 - VNC (5900) ≠ Most web exploits
 
+MODULE VERIFICATION:
+- CHECK THE "Available Metasploit Modules" SECTION IN THE CONTEXT FIRST.
+- Do NOT invent module names. Use ONLY known valid Metasploit modules.
+- If a specific CVE module does not exist, do NOT make one up (e.g. "exploit/windows/mysql/mysql_5_0_51a_cve_2016_6662_rce" is INVALID).
+- Instead, use generic modules, auxiliary scanners (e.g. "auxiliary/scanner/..."), or nmap_scan.
+
 SERVICE DETECTION: Use nmap_scan FIRST to identify actual service/version before exploiting!
 
 If unsure about module, use generic reconnaissance with nmap_scan instead.

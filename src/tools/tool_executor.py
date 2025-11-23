@@ -82,14 +82,19 @@ class ToolExecutor:
         result = self.tools[tool_name].execute(**params)
         
         # Log execution
-        log_audit_event("tool_execution", {
+        audit_data = {
             "cve_id": cve.cve_id,
             "target": cve.get_target_string(),
             "tool": tool_name,
             "success": result.success,
             "execution_time": result.metadata.get('execution_time', 0) if result.metadata else 0,
             "authorized": True
-        })
+        }
+        
+        if not result.success and result.error:
+            audit_data["error"] = result.error
+            
+        log_audit_event("tool_execution", audit_data)
         
         return result
     
