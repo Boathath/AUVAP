@@ -58,8 +58,16 @@ class CVEVerifier:
             # Step 1: Generate plan
             self._report_progress("planning", cve.cve_id, "")
             plan = self._generate_plan(cve, model_name)
+            
+            # Validate plan is a dictionary before using it
+            if not isinstance(plan, dict):
+                raise ValueError(f"Plan generation returned non-dict: {type(plan)} - {str(plan)[:100]}")
+            
+            # Defensive logging before accessing plan
+            self.logger.debug(f"Plan type: {type(plan)}, keys: {list(plan.keys()) if isinstance(plan, dict) else 'not dict'}")
+            
             self.logger.info(f"Plan: Use {plan['tool']} - {plan['rationale']}")
-
+            
             # Step 2: Execute tool with retry
             self._report_progress("executing", cve.cve_id, plan["tool"])
             if self.dry_run:
@@ -97,8 +105,17 @@ class CVEVerifier:
                 self.logger.warning(f"Pattern result is not a dict: {type(pattern_result)} - {str(pattern_result)[:100]}")
                 pattern_result = {"matched": False, "pentest_attempted": False, "pentest_failed_reasons": []}
             
-            evaluation["pentest_attempted"] = pattern_result.get("pentest_attempted", False)
-            evaluation["pentest_failed_reasons"] = pattern_result.get("pentest_failed_reasons", [])
+            # Defensive check before accessing evaluation
+            if not isinstance(evaluation, dict):
+                self.logger.error(f"EVALUATION IS NOT A DICT: {type(evaluation)} - {str(evaluation)[:200]}")
+                evaluation = {
+                    "verdict": "ERROR", 
+                    "confidence": 0, 
+                    "evidence": [f"Internal error - evaluation not a dict: {type(evaluation)}"]
+                }
+            else:
+                evaluation["pentest_attempted"] = pattern_result.get("pentest_attempted", False)
+                evaluation["pentest_failed_reasons"] = pattern_result.get("pentest_failed_reasons", [])
 
             # Step 4: Fallback if low confidence and fallback enabled
             if (
@@ -163,7 +180,8 @@ class CVEVerifier:
             }
 
             # Add detailed Metasploit execution info if available
-            if tool_result.metadata and plan["tool"] == "metasploit_exploit":
+            if (tool_result.metadata and isinstance(tool_result.metadata, dict) and 
+                isinstance(plan, dict) and plan.get("tool") == "metasploit_exploit"):
                 result["metasploit_details"] = {
                     "module": tool_result.metadata.get("module"),
                     "payload": tool_result.metadata.get("payload"),
@@ -292,11 +310,11 @@ class CVEVerifier:
                 }
 
         # Tool succeeded - check pattern matching results
-        if pattern_result["matched"]:
+        if isinstance(pattern_result, dict) and pattern_result.get("matched", False):
             return {
-                "verdict": pattern_result["verdict"],
-                "confidence": pattern_result["confidence"],
-                "evidence": pattern_result["evidence"],
+                "verdict": pattern_result.get("verdict", "CONFIRMED"),
+                "confidence": pattern_result.get("confidence", 50),
+                "evidence": pattern_result.get("evidence", ["Pattern matched"]),
             }
 
         # Fall back to LLM evaluation
@@ -1330,9 +1348,19 @@ class CVEVerifier:
             if not fallback_plan:
                 return None
 
+            # Validate fallback_plan is a dictionary
+            if not isinstance(fallback_plan, dict):
+                self.logger.warning(f"Fallback plan is not a dict: {type(fallback_plan)}")
+                return None
+
             # Execute fallback tool
+            params = fallback_plan.get("params", {})
+            if not isinstance(params, dict):
+                self.logger.error(f"Fallback params is not a dict: {type(params)} - {str(params)[:100]}")
+                return None
+                
             tool_result = self._execute_with_retry(
-                fallback_tool, fallback_plan["params"], cve, force
+                fallback_tool, params, cve, force
             )
 
             # Log fallback result to RAG
