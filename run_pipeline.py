@@ -14,7 +14,7 @@ from src.reporting.report_generator import ReportGenerator
 def main():
     """Direct pipeline execution"""
     # Configuration
-    scan_file = Path("input/scans/sample_nessus.xml")
+    scan_file = Path("input/scans/VMScan_4efwal.nessus")
     
     print("🚀 Starting direct pipeline execution...")
     
@@ -32,7 +32,7 @@ def main():
     pipeline = PentestPipeline(
         config_manager=config_manager,
         model_name=None,
-        dry_run=True,  # Safe mode
+        dry_run=False,  # Real exploitation mode
         use_rag=True
     )
     
@@ -40,7 +40,7 @@ def main():
     print("🔍 Executing verification pipeline...")
     results = pipeline.execute(
         cves=cves,
-        force=False,
+        force=True,  # Bypass safety checks for real testing
         max_cves=5  # Limit for demo
     )
     

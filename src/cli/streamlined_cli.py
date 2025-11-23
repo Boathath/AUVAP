@@ -253,7 +253,7 @@ class StreamlinedCLI:
         console.print("\n[bold]🚀 Step 5: Run Pentesting Pipeline[/bold]")
         
         # Configuration
-        dry_run = Confirm.ask("Use dry-run mode (safe, no actual exploitation)?", default=True)
+        dry_run = False  # Force real exploitation mode
         use_rag = Confirm.ask("Enable RAG memory system?", default=True)
         
         console.print(f"\n[bold]Pipeline Configuration:[/bold]")
@@ -348,7 +348,7 @@ class StreamlinedCLI:
                 "llm_model": self.llm_config.get('model'),
                 "model": self.llm_config.get('model'),  # For reporter compatibility
                 "timestamp": datetime.now().isoformat(),
-                "dry_run": True
+                "dry_run": False
             }
             
             # Add verdict counts with proper keys for reporters

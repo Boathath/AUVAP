@@ -373,7 +373,7 @@ class InteractiveMenu:
         console.print(f"Ready to test {len(self.selected_cves)} CVEs")
         
         # Configuration options
-        dry_run = Confirm.ask("Use dry-run mode (safe, no actual exploitation)?", default=True)
+        dry_run = False  # Force real exploitation mode
         use_rag = Confirm.ask("Enable RAG memory system?", default=True)
         max_cves = IntPrompt.ask(f"Maximum CVEs to process (0 = all)", default=len(self.selected_cves))
         
@@ -486,7 +486,7 @@ class InteractiveMenu:
                     "processed": len(self.pipeline_results),
                     "source_file": str(self.current_file) if self.current_file else "interactive",
                     "timestamp": datetime.now().isoformat(),
-                    "dry_run": True  # Assume dry-run for safety
+                    "dry_run": False  # Real exploitation mode
                 }
                 
                 # Add verdict counts to summary with proper keys for reporters

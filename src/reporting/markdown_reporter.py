@@ -79,40 +79,207 @@ class MarkdownReporter:
 """
     
     def _generate_verified_section(self, verified: List[dict]) -> str:
-        """Generate verified vulnerabilities section"""
+        """Generate verified vulnerabilities section with detailed exploitation information"""
         lines = ["## Verified Vulnerabilities\n"]
         
         for result in verified:
             lines.append(f"### {result['cve_id']} - {result['verdict']}\n")
             lines.append(f"**Target:** {result['target']}  ")
             lines.append(f"**Confidence:** {result['confidence']}%  ")
-            lines.append(f"**Tool Used:** {result['tool_used']}  \n")
-            lines.append("**Evidence:**")
-            for evidence in result.get('evidence', []):
-                lines.append(f"- {evidence}")
+            lines.append(f"**Tool Used:** {result['tool_used']}  ")
+            lines.append(f"**Execution Time:** {result.get('execution_time', 0)}s  ")
+            lines.append(f"**Retries:** {result.get('retries', 0)}  \n")
+            
+            # Exploitation Details Section
+            lines.append("#### Exploitation Details")
+            if result['verdict'] == 'EXPLOITED':
+                lines.append("**Status:** ✅ Successfully Exploited")
+                lines.append("**Impact:** Remote Code Execution or Privilege Escalation achieved")
+                lines.append("**Evidence Type:** Direct exploitation proof")
+                lines.append("**Pentest Attempt:** ✅ Exploit was attempted and succeeded")
+            elif result['verdict'] == 'CONFIRMED':
+                lines.append("**Status:** ⚠️ Vulnerability Confirmed")
+                lines.append("**Impact:** Vulnerability exists but not actively exploited")
+                lines.append("**Evidence Type:** Vulnerability detection only")
+                
+                # Show pentest attempt details
+                pentest_attempted = result.get('pentest_attempted', False)
+                pentest_failures = result.get('pentest_failed_reasons', [])
+                
+                if pentest_attempted:
+                    lines.append("**Pentest Attempt:** ❌ Exploit was attempted but failed")
+                    if pentest_failures:
+                        lines.append("**Exploit Failure Reasons:**")
+                        for failure in pentest_failures:
+                            lines.append(f"   - {failure}")
+                    else:
+                        lines.append("**Exploit Failure:** No session established despite exploit attempt")
+                else:
+                    lines.append("**Pentest Attempt:** ⚠️ No exploit attempt made - vulnerability check only")
+            
             lines.append("")
+            
+            # Concrete Evidence Section
+            lines.append("#### Concrete Evidence")
+            evidence_list = result.get('evidence', [])
+            if evidence_list:
+                for i, evidence in enumerate(evidence_list, 1):
+                    lines.append(f"{i}. {evidence}")
+            else:
+                lines.append("- No detailed evidence captured")
+            lines.append("")
+            
+            # Exploitation Methodology Section
+            lines.append("#### Exploitation Methodology")
+            if result.get('tool_used') == 'metasploit_exploit':
+                pentest_attempted = result.get('pentest_attempted', False)
+                lines.append("**Method:** Metasploit Framework")
+                
+                if pentest_attempted:
+                    lines.append("**Process:**")
+                    lines.append("1. Selected appropriate Metasploit exploit module")
+                    lines.append("2. Configured exploit parameters for target")
+                    lines.append("3. Executed exploit payload")
+                    lines.append("4. ❌ Exploit failed to achieve session/shell access")
+                else:
+                    lines.append("**Process:**")
+                    lines.append("1. Selected appropriate Metasploit exploit module")
+                    lines.append("2. Ran vulnerability check only")
+                    lines.append("3. Did not attempt exploitation")
+                    lines.append("4. Confirmed vulnerability exists")
+                    
+            elif result.get('tool_used') == 'nmap_scan':
+                lines.append("**Method:** Nmap NSE Script Verification")
+                lines.append("**Process:**")
+                lines.append("1. Ran Nmap with NSE vulnerability scripts")
+                lines.append("2. Analyzed script output for vulnerability indicators")
+                lines.append("3. Confirmed vulnerable service/version")
+                lines.append("4. ⚠️ Nmap does not perform exploitation - detection only")
+            else:
+                lines.append(f"**Method:** {result.get('tool_used', 'Unknown')}")
+                pentest_attempted = result.get('pentest_attempted', False)
+                if pentest_attempted:
+                    lines.append("**Process:** Exploit was attempted but failed")
+                else:
+                    lines.append("**Process:** Vulnerability detection only")
+            lines.append("")
+            
+            # Verification Details Section
+            lines.append("#### Verification Details")
+            lines.append(f"**Timestamp:** {result.get('timestamp', 'Unknown')}")
+            if result.get('execution_time', 0) > 0:
+                lines.append(f"**Performance:** Completed in {result.get('execution_time', 0)} seconds")
+            if result.get('retries', 0) > 0:
+                lines.append(f"**Reliability:** Required {result.get('retries', 0)} retry attempts")
+            lines.append("")
+            
+            lines.append("---")
         
         return '\n'.join(lines)
     
     def _generate_fp_section(self, fps: List[dict]) -> str:
-        """Generate false positives section"""
+        """Generate false positives section with detailed explanations"""
         lines = ["## False Positives\n"]
-        lines.append("The following CVEs were identified as false positives:\n")
+        lines.append("The following CVEs were identified as false positives with detailed analysis:\n")
         
         for result in fps:
-            reason = result.get('evidence', ['No reason provided'])[0]
-            lines.append(f"- **{result['cve_id']}** on {result['target']}: {reason}")
+            lines.append(f"### {result['cve_id']} - False Positive")
+            lines.append(f"**Target:** {result['target']}  ")
+            lines.append(f"**Tool Used:** {result.get('tool_used', 'Unknown')}  ")
+            lines.append(f"**Confidence:** {result.get('confidence', 0)}%  \n")
+            
+            # Why it's a false positive
+            lines.append("#### Why This Is a False Positive")
+            evidence_list = result.get('evidence', [])
+            if evidence_list:
+                for evidence in evidence_list:
+                    lines.append(f"- {evidence}")
+            else:
+                lines.append("- No specific reason provided")
+            
+            # What was checked
+            lines.append("#### Verification Process")
+            if result.get('tool_used') == 'metasploit_exploit':
+                lines.append("- Attempted exploitation with Metasploit framework")
+                lines.append("- No session or shell access obtained")
+                lines.append("- Target appears patched or not vulnerable")
+            elif result.get('tool_used') == 'nmap_scan':
+                lines.append("- Scanned with Nmap NSE vulnerability scripts")
+                lines.append("- No vulnerability indicators found")
+                lines.append("- Service version appears non-vulnerable")
+            else:
+                lines.append(f"- Verified using {result.get('tool_used', 'unknown tool')}")
+                lines.append("- Vulnerability could not be confirmed")
+            
+            lines.append("")
+            lines.append("---")
         
         return '\n'.join(lines)
     
     def _generate_errors_section(self, errors: List[dict]) -> str:
-        """Generate errors section"""
-        lines = ["## Errors\n"]
-        lines.append("The following CVEs encountered errors during testing:\n")
+        """Generate errors section with detailed troubleshooting guidance"""
+        lines = ["## Errors and Troubleshooting\n"]
+        lines.append("The following CVEs encountered errors during testing with detailed analysis:\n")
         
         for result in errors:
-            error_msg = result.get('evidence', ['Unknown error'])[0]
-            lines.append(f"- **{result['cve_id']}** on {result['target']}: {error_msg}")
+            lines.append(f"### {result['cve_id']} - Error")
+            lines.append(f"**Target:** {result['target']}  ")
+            lines.append(f"**Tool Used:** {result.get('tool_used', 'Unknown')}  \n")
+            
+            # Error details
+            lines.append("#### Error Details")
+            evidence_list = result.get('evidence', [])
+            if evidence_list:
+                for evidence in evidence_list:
+                    lines.append(f"- {evidence}")
+            else:
+                lines.append("- Unknown error occurred")
+            
+            # Troubleshooting guidance
+            lines.append("#### Troubleshooting Guidance")
+            error_msg = ' '.join(evidence_list).lower() if evidence_list else ''
+            
+            if 'network' in error_msg or 'connection' in error_msg or 'timeout' in error_msg:
+                lines.append("**Network Connectivity Issues Detected:**")
+                lines.append("1. Verify target system is reachable from the scanning host")
+                lines.append("2. Check firewall rules between scanner and target")
+                lines.append("3. Confirm target IP/hostname is correct")
+                lines.append("4. Test basic connectivity: `ping <target_ip>`")
+                lines.append("5. Check if required ports are open: `nmap -p <port> <target_ip>`")
+                
+            elif 'permission' in error_msg or 'unauthorized' in error_msg or 'access' in error_msg:
+                lines.append("**Permission/Authorization Issues Detected:**")
+                lines.append("1. Verify tool credentials are correct")
+                lines.append("2. Check if tool has sufficient privileges")
+                lines.append("3. For Metasploit: Ensure database access and proper workspace")
+                lines.append("4. For Nmap: May require root privileges for certain scans")
+                lines.append("5. Verify target service allows authentication")
+                
+            elif 'timeout' in error_msg:
+                lines.append("**Timeout Issues Detected:**")
+                lines.append("1. Increase tool timeout settings")
+                lines.append("2. Check if target is under heavy load")
+                lines.append("3. Verify network latency is acceptable")
+                lines.append("4. Consider running during off-peak hours")
+                
+            else:
+                lines.append("**General Troubleshooting Steps:**")
+                lines.append("1. Verify tool installation and configuration")
+                lines.append("2. Check system resources (memory, disk space)")
+                lines.append("3. Review tool logs for detailed error information")
+                lines.append("4. Try running the tool manually outside the framework")
+                lines.append("5. Consider manual verification of this CVE")
+            
+            # User action recommendations
+            lines.append("#### Recommended User Actions")
+            lines.append("1. **Manual Verification:** Consider manually verifying this CVE")
+            lines.append("2. **Retry Later:** Network or target issues may be temporary")
+            lines.append("3. **Alternative Tools:** Try different verification methods")
+            lines.append("4. **Documentation:** Check tool-specific documentation")
+            lines.append("5. **Support:** If issue persists, report to system administrator")
+            
+            lines.append("")
+            lines.append("---")
         
         return '\n'.join(lines)
     
