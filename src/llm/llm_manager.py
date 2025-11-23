@@ -1,28 +1,37 @@
 """
 LLM Manager using LiteLLM for unified API access.
 
-Supports multiple providers:
-- Ollama (local, default)
-- OpenAI
-- Anthropic
+Supports multiple providers with flexible configuration:
+- OpenAI-compatible endpoints (OpenAI, custom APIs)
+- Anthropic Claude
+- Ollama (local)
+- Google Gemini
+- Cohere
+- Any LiteLLM-supported provider
 
 Features:
+- Dynamic model and endpoint selection
 - Automatic fallback between models
 - RAG-augmented calling
 - JSON response parsing
+- Custom headers and parameters
+- Rate limiting and retry logic
 """
 
 import json
+import os
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 try:
-    from litellm import completion
+    from litellm import completion, acompletion
+    from litellm.utils import get_valid_models
 
     LITELLM_AVAILABLE = True
 except ImportError:
     LITELLM_AVAILABLE = False
     completion = None  # type: ignore
+    acompletion = None  # type: ignore
 
 # Import RAGManager with TYPE_CHECKING to avoid circular imports
 from typing import TYPE_CHECKING
@@ -35,24 +44,134 @@ if TYPE_CHECKING:
 
 
 class LLMManager:
-    """Manages LLM interactions with fallback and RAG support."""
+    """Manages LLM interactions with flexible provider configuration and fallback support."""
 
-    def __init__(self, rag_manager: Optional[Any] = None):
+    def __init__(self, rag_manager: Optional[Any] = None, model_config: Optional[Dict[str, Any]] = None):
         if not LITELLM_AVAILABLE:
             raise ImportError(
                 "LiteLLM not installed. Install with: pip install litellm"
             )
 
-        self.config = config.get_llm_config()
+        # Use provided config or fall back to global config
+        self.config = model_config or config.get_llm_config()
         self.rag_manager = rag_manager
         self.use_rag = self.config.get("use_rag", True)
 
-        # Get model configuration
-        self.default_model = config.get_default_model()
-        self.fallback_models = config.get_fallback_models()
+        # Get model configuration with enhanced flexibility
+        self.default_model = self.config.get("default_model", "gpt-3.5-turbo")
+        self.fallback_models = self.config.get("fallback_models", [self.default_model])
+        
+        # Global settings
+        self.global_settings = self.config.get("global_settings", {})
+        self.retry_config = self.config.get("retry", {"max_retries": 3, "retry_delay": 1})
+        
+        # Initialize model registry
+        self.model_registry = self._build_model_registry()
 
         logger.info(f"LLMManager initialized with default model: {self.default_model}")
         logger.debug(f"Fallback chain: {' -> '.join(self.fallback_models)}")
+        logger.debug(f"Registered {len(self.model_registry)} model configurations")
+
+    def _build_model_registry(self) -> Dict[str, Dict[str, Any]]:
+        """Build a registry of all available model configurations."""
+        registry = {}
+        
+        # Load from models section
+        models_config = self.config.get("models", {})
+        for model_name, model_config in models_config.items():
+            registry[model_name] = self._normalize_model_config(model_name, model_config)
+        
+        # Load from provider sections (alternative format)
+        providers = self.config.get("providers", {})
+        for provider_name, provider_config in providers.items():
+            if "models" in provider_config:
+                for model_name, model_config in provider_config["models"].items():
+                    full_model_name = f"{provider_name}/{model_name}"
+                    registry[full_model_name] = self._normalize_model_config(full_model_name, model_config, provider_name)
+        
+        return registry
+
+    def _normalize_model_config(self, model_name: str, model_config: Dict[str, Any], provider: Optional[str] = None) -> Dict[str, Any]:
+        """Normalize model configuration to LiteLLM format."""
+        normalized = {
+            "model": model_name,
+            "provider": model_config.get("provider", provider),
+            "temperature": model_config.get("temperature", self.global_settings.get("temperature", 0.7)),
+            "max_tokens": model_config.get("max_tokens", self.global_settings.get("max_tokens", 2000)),
+            "top_p": model_config.get("top_p", self.global_settings.get("top_p")),
+            "frequency_penalty": model_config.get("frequency_penalty", self.global_settings.get("frequency_penalty")),
+            "presence_penalty": model_config.get("presence_penalty", self.global_settings.get("presence_penalty")),
+            "stop": model_config.get("stop", self.global_settings.get("stop")),
+            "stream": model_config.get("stream", self.global_settings.get("stream", False)),
+            "timeout": model_config.get("timeout", self.global_settings.get("timeout", 600)),
+        }
+        
+        # API configuration
+        if "api_key" in model_config:
+            normalized["api_key"] = model_config["api_key"]
+        if "api_base" in model_config:
+            normalized["api_base"] = model_config["api_base"]
+        if "api_version" in model_config:
+            normalized["api_version"] = model_config["api_version"]
+        
+        # Custom headers
+        if "headers" in model_config:
+            normalized["headers"] = model_config["headers"]
+        
+        # Provider-specific settings
+        if "organization" in model_config:
+            normalized["organization"] = model_config["organization"]
+        if "project" in model_config:
+            normalized["project"] = model_config["project"]
+        
+        # Model-specific metadata
+        normalized.update({
+            "priority": model_config.get("priority", 999),
+            "supports_json": model_config.get("supports_json", True),
+            "supports_streaming": model_config.get("supports_streaming", True),
+            "cost_per_1k_input": model_config.get("cost_per_1k_input"),
+            "cost_per_1k_output": model_config.get("cost_per_1k_output"),
+        })
+        
+        return normalized
+
+    def register_model(self, model_name: str, model_config: Dict[str, Any]) -> None:
+        """Register a new model configuration at runtime."""
+        normalized_config = self._normalize_model_config(model_name, model_config)
+        self.model_registry[model_name] = normalized_config
+        logger.info(f"Registered new model: {model_name}")
+
+    def unregister_model(self, model_name: str) -> None:
+        """Unregister a model configuration."""
+        if model_name in self.model_registry:
+            del self.model_registry[model_name]
+            logger.info(f"Unregistered model: {model_name}")
+
+    def list_models(self, provider: Optional[str] = None) -> List[str]:
+        """List all available models, optionally filtered by provider."""
+        if provider:
+            return [name for name, config in self.model_registry.items() 
+                   if config.get("provider") == provider]
+        return list(self.model_registry.keys())
+
+    def get_model_info(self, model_name: str) -> Optional[Dict[str, Any]]:
+        """Get detailed information about a model."""
+        return self.model_registry.get(model_name)
+
+    def set_default_model(self, model_name: str) -> None:
+        """Set the default model."""
+        if model_name not in self.model_registry:
+            raise ValueError(f"Model {model_name} not registered")
+        self.default_model = model_name
+        logger.info(f"Default model set to: {model_name}")
+
+    def set_fallback_models(self, models: List[str]) -> None:
+        """Set the fallback model chain."""
+        for model in models:
+            if model not in self.model_registry:
+                raise ValueError(f"Model {model} not registered")
+        self.fallback_models = models
+        logger.info(f"Fallback chain set to: {' -> '.join(models)}")
 
     def call(
         self,
@@ -62,9 +181,11 @@ class LLMManager:
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
         json_mode: bool = False,
-    ) -> str:
+        stream: bool = False,
+        **kwargs
+    ) -> Union[str, Any]:
         """
-        Call LLM with automatic fallback.
+        Call LLM with automatic fallback and flexible configuration.
 
         Args:
             prompt: User prompt
@@ -73,9 +194,11 @@ class LLMManager:
             temperature: Temperature override
             max_tokens: Max tokens override
             json_mode: Request JSON response
+            stream: Enable streaming response
+            **kwargs: Additional LiteLLM parameters
 
         Returns:
-            LLM response text
+            LLM response text or streaming generator
         """
         models_to_try = [model] if model else self.fallback_models
 
@@ -91,6 +214,63 @@ class LLMManager:
                     temperature=temperature,
                     max_tokens=max_tokens,
                     json_mode=json_mode,
+                    stream=stream,
+                    **kwargs
+                )
+
+                if response:
+                    logger.debug(f"Successfully called model: {model_name}")
+                    return response
+
+            except Exception as e:
+                logger.warning(f"Model {model_name} failed: {e}")
+                continue
+
+        raise RuntimeError(f"All models failed. Tried: {', '.join(models_to_try)}")
+
+    async def acall(
+        self,
+        prompt: str,
+        system_prompt: Optional[str] = None,
+        model: Optional[str] = None,
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+        json_mode: bool = False,
+        stream: bool = False,
+        **kwargs
+    ) -> Union[str, Any]:
+        """
+        Async call LLM with automatic fallback.
+
+        Args:
+            prompt: User prompt
+            system_prompt: Optional system prompt
+            model: Specific model to use
+            temperature: Temperature override
+            max_tokens: Max tokens override
+            json_mode: Request JSON response
+            stream: Enable streaming response
+            **kwargs: Additional LiteLLM parameters
+
+        Returns:
+            LLM response text or streaming generator
+        """
+        if not acompletion:
+            raise RuntimeError("LiteLLM acompletion function not available")
+
+        models_to_try = [model] if model else self.fallback_models
+
+        for model_name in models_to_try:
+            try:
+                response = await self._acall_model(
+                    model_name=model_name,
+                    prompt=prompt,
+                    system_prompt=system_prompt,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    json_mode=json_mode,
+                    stream=stream,
+                    **kwargs
                 )
 
                 if response:
@@ -151,12 +331,17 @@ class LLMManager:
         }
 
         # Add API key if needed
-        if (
-            "api_key" in model_config
-            and model_config["api_key"] != "YOUR_OPENAI_API_KEY"
-            and model_config["api_key"] != "YOUR_ANTHROPIC_API_KEY"
-        ):
-            kwargs["api_key"] = model_config["api_key"]
+        if "api_key" in model_config:
+            api_key = model_config["api_key"]
+            # Handle environment variable substitution
+            if isinstance(api_key, str) and api_key.startswith("${") and api_key.endswith("}"):
+                env_var = api_key[2:-1]
+                api_key = os.getenv(env_var)
+                if not api_key:
+                    raise ValueError(f"Environment variable {env_var} not set")
+            
+            if api_key and api_key not in ["YOUR_OPENAI_API_KEY", "YOUR_ANTHROPIC_API_KEY"]:
+                kwargs["api_key"] = api_key
 
         # Add API base for Ollama
         if "api_base" in model_config:
@@ -409,12 +594,17 @@ class LLMManager:
                 }
 
                 # Add API key if needed
-                if (
-                    "api_key" in model_config
-                    and model_config["api_key"] != "YOUR_OPENAI_API_KEY"
-                    and model_config["api_key"] != "YOUR_ANTHROPIC_API_KEY"
-                ):
-                    kwargs["api_key"] = model_config["api_key"]
+                if "api_key" in model_config:
+                    api_key = model_config["api_key"]
+                    # Handle environment variable substitution
+                    if isinstance(api_key, str) and api_key.startswith("${") and api_key.endswith("}"):
+                        env_var = api_key[2:-1]
+                        api_key = os.getenv(env_var)
+                        if not api_key:
+                            raise ValueError(f"Environment variable {env_var} not set")
+                    
+                    if api_key and api_key not in ["YOUR_OPENAI_API_KEY", "YOUR_ANTHROPIC_API_KEY"]:
+                        kwargs["api_key"] = api_key
 
                 # Add API base for Ollama
                 if "api_base" in model_config:

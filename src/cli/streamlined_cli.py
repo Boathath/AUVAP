@@ -93,8 +93,11 @@ class StreamlinedCLI:
             
         console.print("[green]✅ Components initialized successfully[/green]")
         
-        # Show current LLM configuration
+        # Show current LLM configuration and allow model selection
         try:
+            if not self.config_manager:
+                raise RuntimeError("Config manager not initialized")
+                
             llm_config = self.config_manager.get_llm_config()
             default_model = self.config_manager.get_default_model()
             fallback_models = self.config_manager.get_fallback_models()
@@ -104,19 +107,74 @@ class StreamlinedCLI:
             console.print(f"  • Fallback Models: {', '.join(fallback_models)}")
             
             models = llm_config.get('models', {})
-            enabled_models = [name for name, config in models.items() if config.get('enabled', False)]
-            console.print(f"  • Available Models: {len(enabled_models)} configured")
+            available_models = list(models.keys())
+            console.print(f"  • Available Models: {len(available_models)} configured")
+            
+            # Ask if user wants to change the model
+            if Confirm.ask("\nChange the LLM model?", default=False):
+                selected_model = self._select_model(available_models, default_model)
+            else:
+                selected_model = default_model
             
             # Set primary LLM for pipeline
             self.llm_config = {
-                'provider': default_model.split('/')[0] if '/' in default_model else 'unknown',
-                'model': default_model
+                'provider': selected_model.split('/')[0] if '/' in selected_model else 'unknown',
+                'model': selected_model
             }
+            
+            console.print(f"[green]✅ Using model: {selected_model}[/green]")
             
         except Exception as e:
             console.print(f"[yellow]⚠️  Could not load LLM config: {e}[/yellow]")
             console.print("[yellow]Using default configuration[/yellow]")
             self.llm_config = {'provider': 'openai', 'model': 'gpt-4'}
+    
+    def _select_model(self, available_models: List[str], current_model: str) -> str:
+        """Let user select from available models"""
+        console.print("\n[bold]Available LLM Models:[/bold]")
+        
+        # Create a table showing model details
+        table = Table(title="Select LLM Model")
+        table.add_column("No.", style="cyan", width=4)
+        table.add_column("Model Name", style="green")
+        table.add_column("Provider", style="blue")
+        table.add_column("Current", style="yellow")
+        
+        if not self.config_manager:
+            console.print("[red]❌ Config manager not initialized[/red]")
+            return current_model
+            
+        llm_config = self.config_manager.get_llm_config()
+        models = llm_config.get('models', {})
+        
+        for i, model_name in enumerate(available_models, 1):
+            model_config = models.get(model_name, {})
+            provider = model_config.get('provider', 'unknown')
+            current_marker = "✓" if model_name == current_model else ""
+            
+            table.add_row(str(i), model_name, provider, current_marker)
+        
+        console.print(table)
+        
+        # Get user choice
+        choice = Prompt.ask(
+            f"Select model (1-{len(available_models)})",
+            choices=[str(i) for i in range(1, len(available_models) + 1)],
+            default=str(available_models.index(current_model) + 1) if current_model in available_models else "1"
+        )
+        
+        selected_model = available_models[int(choice) - 1]
+        
+        # Show selected model details
+        model_config = models.get(selected_model, {})
+        console.print(f"\n[green]Selected Model Details:[/green]")
+        console.print(f"  • Model: {selected_model}")
+        console.print(f"  • Provider: {model_config.get('provider', 'unknown')}")
+        console.print(f"  • Temperature: {model_config.get('temperature', 'N/A')}")
+        console.print(f"  • Max Tokens: {model_config.get('max_tokens', 'N/A')}")
+        console.print(f"  • Priority: {model_config.get('priority', 'N/A')}")
+        
+        return selected_model
     
     def _load_scan_file(self):
         """Load and parse scan file"""
