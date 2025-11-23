@@ -170,7 +170,7 @@ class MetasploitTool(Tool):
             module_path = params['module']
             target = params['target']
             port = params['port']
-            payload = params.get('payload', 'generic/shell_reverse_tcp')
+            payload = params.get('payload', 'generic/shell_bind_tcp')
             
             # Load exploit module
             exploit = self.client.modules.use('exploit', module_path)

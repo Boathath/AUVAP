@@ -104,6 +104,54 @@ class MetasploitToolEnhanced(Tool):
                 self.logger.error(f"Failed to connect to Metasploit: {e}")
                 raise
     
+    def _get_module_options(self, module_path: str) -> dict:
+        """Get module options and their metadata"""
+        try:
+            self._connect()
+            if not self.client:
+                return {}
+            
+            exploit = self.client.modules.use('exploit', module_path)
+            
+            # Handle different pymetasploit3 versions
+            if hasattr(exploit, 'options'):
+                options = exploit.options
+                if isinstance(options, dict):
+                    return options
+                elif isinstance(options, list):
+                    # Convert list to dict format
+                    return {opt: {} for opt in options if isinstance(opt, str)}
+            
+            if hasattr(exploit, 'info'):
+                info = exploit.info
+                if isinstance(info, dict) and 'options' in info:
+                    options = info['options']
+                    if isinstance(options, dict):
+                        return options
+            
+            # Fallback: try to get options via RPC call
+            try:
+                result = self.client.call('module.options', ['exploit', module_path])
+                if result and isinstance(result, dict):
+                    return result
+            except Exception as rpc_error:
+                self.logger.debug(f"RPC options call failed: {rpc_error}")
+            
+            return {}
+        except Exception as e:
+            self.logger.error(f"Failed to get module options for {module_path}: {e}")
+            return {}
+    
+    def _supports_payload(self, module_path: str) -> bool:
+        """Check if module supports payload configuration"""
+        options = self._get_module_options(module_path)
+        return 'PAYLOAD' in options
+    
+    def _supports_lhost_lport(self, module_path: str) -> bool:
+        """Check if module supports LHOST/LPORT options"""
+        options = self._get_module_options(module_path)
+        return 'LHOST' in options and 'LPORT' in options
+    
     def _analyze_exploit_output(self, output, session_count: int) -> str:
         """Analyze exploit output for specific failure patterns"""
         if not output:
@@ -173,9 +221,9 @@ class MetasploitToolEnhanced(Tool):
             module: Exploit module path
             target: Target IP
             port: Target port
-            payload: Payload to use
-            lhost: Local host for reverse shell
-            lport: Local port for reverse shell
+            payload: Payload to use (defaults to generic/shell_bind_tcp)
+            lhost: Local host for reverse shell (not used for bind shells)
+            lport: Local port for reverse shell (not used for bind shells)
         
         Returns:
             ToolResult with detailed session and failure information
@@ -223,7 +271,7 @@ class MetasploitToolEnhanced(Tool):
             module_path = params['module']
             target = params['target']
             port = params['port']
-            payload = params.get('payload', 'generic/shell_reverse_tcp')
+            payload = params.get('payload', 'generic/shell_bind_tcp')
             
             # Load exploit module
             try:
@@ -240,21 +288,61 @@ class MetasploitToolEnhanced(Tool):
                     }
                 )
             
+            # Get module options to check what's supported
+            module_options = {}
+            try:
+                if hasattr(exploit, 'options') and isinstance(exploit.options, dict):
+                    module_options = exploit.options
+                elif hasattr(exploit, 'info') and isinstance(exploit.info, dict) and 'options' in exploit.info:
+                    module_options = exploit.info['options']
+                else:
+                    # Try to get options as list and convert
+                    if hasattr(exploit, 'options') and isinstance(exploit.options, list):
+                        module_options = {opt: {} for opt in exploit.options if isinstance(opt, str)}
+            except Exception as e:
+                self.logger.debug(f"Could not determine module options: {e}")
+            
             # Set required options
             exploit['RHOSTS'] = target
             exploit['RPORT'] = int(port)
             
-            # Set payload if supported by the module
-            try:
-                exploit['PAYLOAD'] = payload
-            except Exception as payload_error:
-                self.logger.warning(f"Could not set PAYLOAD option: {payload_error}")
-                # Continue without payload - some exploit modules don't support this option
+            # Set payload only if module supports it
+            payload_supported = 'PAYLOAD' in module_options
+            if payload_supported:
+                try:
+                    exploit['PAYLOAD'] = payload
+                    self.logger.info(f"Set PAYLOAD to {payload}")
+                except Exception as payload_error:
+                    self.logger.warning(f"Could not set PAYLOAD option: {payload_error}")
+                    payload_supported = False
+            else:
+                self.logger.info(f"Module {module_path} does not support PAYLOAD option - using native payload delivery")
             
-            if 'lhost' in params:
-                exploit['LHOST'] = params['lhost']
-            if 'lport' in params:
-                exploit['LPORT'] = params['lport']
+            # Set LHOST/LPORT only if module supports them (typically for reverse shells)
+            lhost_lport_supported = 'LHOST' in module_options and 'LPORT' in module_options
+            if lhost_lport_supported:
+                if 'lhost' in params:
+                    try:
+                        exploit['LHOST'] = params['lhost']
+                    except Exception as e:
+                        self.logger.warning(f"Could not set LHOST: {e}")
+                
+                if 'lport' in params:
+                    try:
+                        exploit['LPORT'] = params['lport']
+                    except Exception as e:
+                        self.logger.warning(f"Could not set LPORT: {e}")
+            else:
+                self.logger.info(f"Module {module_path} does not support LHOST/LPORT options")
+            
+            # Set additional options if provided and supported
+            additional_options = ['TARGETURI', 'HTTPMethod', 'SSL', 'VHOST', 'Proxies']
+            for option in additional_options:
+                if option in params and option in module_options:
+                    try:
+                        exploit[option] = params[option]
+                    except Exception as e:
+                        self.logger.warning(f"Could not set {option}: {e}")
             
             self.logger.info(f"Executing exploit: {module_path} against {target}:{port}")
             
@@ -265,12 +353,22 @@ class MetasploitToolEnhanced(Tool):
             exploit_command = f"use {module_path}\n"
             exploit_command += f"set RHOSTS {target}\n"
             exploit_command += f"set RPORT {port}\n"
-            exploit_command += f"set PAYLOAD {payload}\n"
             
-            if 'lhost' in params:
-                exploit_command += f"set LHOST {params['lhost']}\n"
-            if 'lport' in params:
-                exploit_command += f"set LPORT {params['lport']}\n"
+            # Only add payload command if supported
+            if payload_supported:
+                exploit_command += f"set PAYLOAD {payload}\n"
+            
+            # Only add LHOST/LPORT commands if supported
+            if lhost_lport_supported:
+                if 'lhost' in params:
+                    exploit_command += f"set LHOST {params['lhost']}\n"
+                if 'lport' in params:
+                    exploit_command += f"set LPORT {params['lport']}\n"
+            
+            # Add additional options if provided
+            for option in additional_options:
+                if option in params and option in module_options:
+                    exploit_command += f"set {option} {params[option]}\n"
                 
             exploit_command += "exploit\n"
             
@@ -305,12 +403,20 @@ class MetasploitToolEnhanced(Tool):
             output += f"Target: {target}:{port}\n"
             output += f"Module: {module_path}\n"
             output += f"Payload: {payload}\n"
+            output += f"Payload Supported: {payload_supported}\n"
+            output += f"LHOST/LPORT Supported: {lhost_lport_supported}\n"
             output += f"Parameters: {params}\n"
             output += f"Commands:\n"
             output += f"  msfconsole -x \"use {module_path}\"\n"
             output += f"  set RHOSTS {target}\n"
             output += f"  set RPORT {port}\n"
-            output += f"  set PAYLOAD {payload}\n"
+            if payload_supported:
+                output += f"  set PAYLOAD {payload}\n"
+            if lhost_lport_supported:
+                if 'lhost' in params:
+                    output += f"  set LHOST {params['lhost']}\n"
+                if 'lport' in params:
+                    output += f"  set LPORT {params['lport']}\n"
             output += f"  exploit\n"
             
             # Add captured exploit output
@@ -322,14 +428,22 @@ class MetasploitToolEnhanced(Tool):
             commands = [
                 f"use {module_path}",
                 f"set RHOSTS {target}",
-                f"set RPORT {port}",
-                f"set PAYLOAD {payload}"
+                f"set RPORT {port}"
             ]
             
-            if 'lhost' in params:
-                commands.append(f"set LHOST {params['lhost']}")
-            if 'lport' in params:
-                commands.append(f"set LPORT {params['lport']}")
+            if payload_supported:
+                commands.append(f"set PAYLOAD {payload}")
+            
+            if lhost_lport_supported:
+                if 'lhost' in params:
+                    commands.append(f"set LHOST {params['lhost']}")
+                if 'lport' in params:
+                    commands.append(f"set LPORT {params['lport']}")
+            
+            # Add additional options to commands
+            for option in additional_options:
+                if option in params and option in module_options:
+                    commands.append(f"set {option} {params[option]}")
                 
             commands.append("exploit")
             
@@ -347,6 +461,9 @@ class MetasploitToolEnhanced(Tool):
                     "payload": payload,
                     "target": target,
                     "port": port,
+                    "payload_supported": payload_supported,
+                    "lhost_lport_supported": lhost_lport_supported,
+                    "module_options": list(module_options.keys()) if module_options else [],
                     "metasploit_commands": commands,
                     "parameters_sent": params
                 }
@@ -461,7 +578,7 @@ class MetasploitToolEnhanced(Tool):
             try:
                 # The standard method is module.search
                 res = self.client.call('module.search', [query])
-                if res and 'modules' in res:
+                if isinstance(res, dict) and 'modules' in res:
                     return res['modules']
             except Exception as rpc_error:
                 self.logger.debug(f"RPC search failed, falling back to console: {rpc_error}")
