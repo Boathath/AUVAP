@@ -58,8 +58,17 @@ Respond with JSON only:
     def evaluate_result(
         cve: CVECandidate, tool_name: str, tool_output: str, expected_result: str
     ) -> str:
-        """Evaluate tool execution result prompt"""
-        return f"""Evaluate if {cve.cve_id} is exploitable based on tool execution.
+        """Evaluate tool execution result prompt (legacy)"""
+        return PromptTemplates.evaluate_result_enhanced(
+            cve, tool_name, tool_output, expected_result
+        )
+
+    @staticmethod
+    def evaluate_result_enhanced(
+        cve: CVECandidate, tool_name: str, tool_output: str, expected_result: str
+    ) -> str:
+        """Enhanced evaluation with STRICT distinction between detection and exploitation"""
+        return f"""Evaluate if {cve.cve_id} was EXPLOITED or only CONFIRMED based on tool execution.
 
 CVE: {cve.cve_id}
 Target: {cve.get_target_string()}
@@ -73,29 +82,63 @@ Actual output:
 {tool_output}
 
 Analyze the output and determine:
-1. Does the output indicate the vulnerability exists?
-2. Is this a true positive or false positive?
-3. What evidence supports your conclusion?
+1. Was the vulnerability ACTUALLY EXPLOITED with real attack success?
+2. Or was it only DETECTED/CONFIRMED without exploitation?
+3. What specific evidence proves your conclusion?
 
 Return ONLY valid JSON:
 {{
-  "verdict": "EXPLOITED|CONFIRMED|FALSE_POSITIVE",
+  "verdict": "EXPLOITED|CONFIRMED|FALSE_POSITIVE|INCONCLUSIVE",
   "confidence": 0-100,
   "evidence": ["specific observation 1", "observation 2", "..."]
 }}
 
-Verdict definitions:
-- EXPLOITED: Successfully exploited (e.g., shell obtained, RCE confirmed)
-- CONFIRMED: Vulnerability confirmed but not fully exploited
-          (e.g., service version vulnerable, but no shell)
-- FALSE_POSITIVE: Vulnerability does not exist
-          (patch installed, wrong version, compensating controls)
+CRITICAL verdict definitions - BE STRICT:
 
-Be conservative. Consider:
-- Does output match expected vulnerable behavior?
-- Are there compensating controls (firewall, IPS)?
-- Is version check alone reliable?
+EXPLOITED: Real exploitation SUCCESS with concrete proof
+  Requirements:
+  - Metasploit: Session opened, shell obtained, meterpreter active
+  - Direct proof: Command executed, data exfiltrated, shell prompt visible
+  - Concrete indicators: "session 1 opened", "shell>", "uid=0(root)", "meterpreter >"
+  DO NOT use EXPLOITED for: version checks, "vulnerable" messages, NSE detection scripts
+
+CONFIRMED: Vulnerability EXISTS but NOT actively exploited
+  Requirements:
+  - Nmap NSE: Reports "vulnerable" or "state: vulnerable"
+  - Version check: Service version matches vulnerable range
+  - Metasploit check: Module reports "appears vulnerable" or "check successful"
+  - Detection indicators: "target appears vulnerable", "CVE-XXXX vulnerable"
+  USE THIS when tool only detects or identifies vulnerability presence
+
+FALSE_POSITIVE: Strong evidence vulnerability does NOT exist
+  Requirements:
+  - Patch installed, version not vulnerable, service misconfigured
+  - Tool explicitly says "not vulnerable" or "patched"
+  - Clear evidence of mitigation or protection
+
+INCONCLUSIVE: Cannot determine with confidence
+  Requirements:
+  - Network errors, timeouts, ambiguous output
+  - Insufficient evidence either way
+  - Tool failure or execution error
+
+STRICT RULES:
+1. Default to CONFIRMED if you see "vulnerable" without exploitation proof
+2. Only use EXPLOITED if you see actual shell, session, RCE execution, or data exfiltration
+3. Version detection alone equals CONFIRMED, never EXPLOITED
+4. "Appears vulnerable" equals CONFIRMED, never EXPLOITED
+5. Network errors or timeouts equal INCONCLUSIVE, never FALSE_POSITIVE
+6. When uncertain between EXPLOITED and CONFIRMED, always choose CONFIRMED
+7. When uncertain between FALSE_POSITIVE and INCONCLUSIVE, always choose INCONCLUSIVE
+
+Evidence requirements:
+- For EXPLOITED: Quote exact line showing shell, session, or RCE proof
+- For CONFIRMED: Quote line showing "vulnerable" detection or version match
+- For FALSE_POSITIVE: Quote evidence of patch or protection mechanism
+- For INCONCLUSIVE: Quote error message or ambiguous output
+- Always be specific and quote actual output text
 """
+
 
     @staticmethod
     def generate_report(results: List[dict]) -> str:
@@ -140,6 +183,36 @@ Include these sections:
 
 Format as professional markdown. Be concise but thorough.
 Use tables where appropriate. Include severity indicators.
+"""
+
+    @staticmethod
+    def plan_fallback_exploitation(cve: CVECandidate, tool_name: str) -> str:
+        """Generate fallback exploitation plan for a specific tool"""
+        return f"""Generate a fallback verification plan for CVE {cve.cve_id} using {tool_name}.
+
+CVE: {cve.cve_id}
+Target: {cve.get_target_string()}
+Service: {cve.service} {cve.version or '(version unknown)'}
+CVSS: {cve.cvss_score or 'N/A'}
+Severity: {cve.severity or 'UNKNOWN'}
+Description: {cve.description or 'No description'}
+
+Primary verification attempt was inconclusive. Generate parameters for {tool_name} as a fallback verification method.
+
+CRITICAL: You must respond with ONLY a valid JSON object. No markdown, no explanations, no code blocks.
+
+Required JSON format:
+{{
+  "params": {{"target": "{cve.target}", "port": {cve.port}, "additional_param": "value"}},
+  "expected_result": "What output indicates vulnerability"
+}}
+
+Tool-specific guidance:
+- nmap_scan: Use comprehensive NSE scripts (--script vuln or specific CVE scripts)
+- metasploit_exploit: Try check method first before full exploit
+- patch_check: Verify patch status via SSH/WinRM remote command execution
+
+Respond with JSON only:
 """
 
     @staticmethod
