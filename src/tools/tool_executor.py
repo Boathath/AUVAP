@@ -5,6 +5,7 @@ from src.models.cve_candidate import CVECandidate
 from src.tools.base import ToolResult
 from src.tools.nmap_tool import NmapTool
 from src.tools.metasploit_tool import MetasploitTool
+from src.tools.metasploit_tool_enhanced import MetasploitToolEnhanced
 from src.tools.patch_checker import PatchCheckerTool
 from src.safety.safety_governor import SafetyGovernor
 from src.utils.logger import log_audit_event
@@ -20,7 +21,7 @@ class ToolExecutor:
         # Initialize tools
         self.tools = {
             'nmap_scan': NmapTool(),
-            'metasploit_exploit': MetasploitTool(),
+            'metasploit_exploit': MetasploitToolEnhanced(),
             'patch_check': PatchCheckerTool()
         }
     

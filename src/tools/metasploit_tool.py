@@ -189,10 +189,15 @@ class MetasploitTool(Tool):
             
             self.logger.info(f"Executing exploit: {module_path} against {target}:{port}")
             
-            # Execute exploit
+            # Execute exploit and capture more details
+            self.logger.info(f"Starting exploit execution...")
             result = exploit.execute()
             
+            # Capture immediate exploit result details
+            exploit_result_info = f"Exploit result: {result}\n"
+            
             # Wait for session establishment
+            self.logger.info("Waiting for session establishment...")
             time.sleep(10)
             
             # Check for sessions
@@ -202,6 +207,7 @@ class MetasploitTool(Tool):
             execution_time = time.time() - start_time
             
             output = f"Exploit executed. Sessions: {session_count}\n"
+            output += exploit_result_info
             if session_count > 0:
                 output += f"Session IDs: {list(sessions.keys())}\n"
             
