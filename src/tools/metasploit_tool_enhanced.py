@@ -3,8 +3,6 @@ import time
 import logging
 import subprocess
 import socket
-import requests
-import re
 from src.tools.base import Tool, ToolResult
 
 class MetasploitToolEnhanced(Tool):
@@ -229,7 +227,13 @@ class MetasploitToolEnhanced(Tool):
             # Set required options
             exploit['RHOSTS'] = target
             exploit['RPORT'] = int(port)
-            exploit['PAYLOAD'] = payload
+            
+            # Set payload if supported by the module
+            try:
+                exploit['PAYLOAD'] = payload
+            except Exception as payload_error:
+                self.logger.warning(f"Could not set PAYLOAD option: {payload_error}")
+                # Continue without payload - some exploit modules don't support this option
             
             if 'lhost' in params:
                 exploit['LHOST'] = params['lhost']
@@ -384,5 +388,5 @@ class MetasploitToolEnhanced(Tool):
             else:
                 self.logger.warning("Cannot check module - client not properly initialized")
                 return False
-        except:
+        except Exception:
             return False
