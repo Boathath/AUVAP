@@ -420,6 +420,23 @@ class MetasploitToolEnhanced(Tool):
             if not self.client:
                 return []
             
+            modules = []
+            
+            # Try using pymetasploit3's modules.search method first
+            try:
+                if hasattr(self.client, 'modules') and hasattr(self.client.modules, 'search'):
+                    res = self.client.modules.search(query)
+                    if res:
+                        for mod in res:
+                            modules.append({
+                                'name': mod.get('fullname', ''),
+                                'description': mod.get('name', 'No description'),
+                                'type': mod.get('type', 'unknown')
+                            })
+                        return modules
+            except Exception as e:
+                self.logger.debug(f"pymetasploit3 search failed: {e}")
+
             # Use RPC call for structured results if possible
             try:
                 # The standard method is module.search
@@ -438,7 +455,6 @@ class MetasploitToolEnhanced(Tool):
             output = console.read()
             
             # Parse console output (simplified)
-            modules = []
             if output and isinstance(output, str):
                 for line in output.split('\n'):
                     line = line.strip()

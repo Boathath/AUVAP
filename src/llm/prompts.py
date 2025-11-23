@@ -89,7 +89,8 @@ MODULE VERIFICATION:
 - CHECK THE "Available Metasploit Modules" SECTION IN THE CONTEXT FIRST.
 - Do NOT invent module names. Use ONLY known valid Metasploit modules.
 - If a specific CVE module does not exist, do NOT make one up (e.g. "exploit/windows/mysql/mysql_5_0_51a_cve_2016_6662_rce" is INVALID).
-- Instead, use generic modules, auxiliary scanners (e.g. "auxiliary/scanner/..."), or nmap_scan.
+- Instead, use generic modules or auxiliary scanners (e.g. "auxiliary/scanner/...") if possible.
+- ONLY use nmap_scan if absolutely no Metasploit module (exploit or auxiliary) is suitable.
 
 SERVICE DETECTION: Use nmap_scan FIRST to identify actual service/version before exploiting!
 
