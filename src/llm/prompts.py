@@ -3,16 +3,20 @@ Prompt templates for LLM interactions.
 """
 
 import json
-from typing import List, Dict, Any
+from typing import List
+
 from src.models.cve_candidate import CVECandidate
+
 
 class PromptTemplates:
     """Task-specific prompt templates"""
-    
+
     @staticmethod
     def plan_exploitation(cve: CVECandidate) -> str:
         """Generate exploitation plan prompt"""
-        return f"""You are a penetration tester. Verify CVE {cve.cve_id} on {cve.get_target_string()}.
+        return f"""You are a penetration tester. Verify CVE {cve.cve_id} on {
+            cve.get_target_string()
+        }.
 
 Service: {cve.service} {cve.version or '(version unknown)'}
 CVSS: {cve.cvss_score or 'N/A'}
@@ -26,23 +30,34 @@ Available tools:
 
 Your task: Choose the BEST tool to verify this vulnerability and provide parameters.
 
-Return ONLY valid JSON (no explanation):
+CRITICAL: You must respond with ONLY a valid JSON object. No markdown,
+        no explanations, no code blocks.
+
+Required JSON format:
 {{
   "tool": "tool_name",
-  "params": {{"target": "{cve.target}", "port": {cve.port}, ...}},
+  "params": {{"target": "{cve.target}", "port": {cve.port}, "additional_param": "value"}},
   "rationale": "Why this tool and approach",
   "expected_result": "What output indicates vulnerability"
 }}
+
+Example valid response:
+{{"tool": "nmap_scan", "params": {{"target": "192.168.1.100", "port": 80,
+        "script": "http-vuln-cve2019-8262"}}, "rationale": "Use NSE script to check for CVE",
+        "expected_result": "VULNERABLE found in output"}}
 
 Choose wisely. Consider:
 - Reliability of detection method
 - Risk of false positives
 - Least invasive approach first (nmap before metasploit)
+
+Respond with JSON only:
 """
-    
+
     @staticmethod
-    def evaluate_result(cve: CVECandidate, tool_name: str, 
-                       tool_output: str, expected_result: str) -> str:
+    def evaluate_result(
+        cve: CVECandidate, tool_name: str, tool_output: str, expected_result: str
+    ) -> str:
         """Evaluate tool execution result prompt"""
         return f"""Evaluate if {cve.cve_id} is exploitable based on tool execution.
 
@@ -71,21 +86,24 @@ Return ONLY valid JSON:
 
 Verdict definitions:
 - EXPLOITED: Successfully exploited (e.g., shell obtained, RCE confirmed)
-- CONFIRMED: Vulnerability confirmed but not fully exploited (e.g., service version vulnerable, but no shell)
-- FALSE_POSITIVE: Vulnerability does not exist (patch installed, wrong version, compensating controls)
+- CONFIRMED: Vulnerability confirmed but not fully exploited
+          (e.g., service version vulnerable, but no shell)
+- FALSE_POSITIVE: Vulnerability does not exist
+          (patch installed, wrong version, compensating controls)
 
 Be conservative. Consider:
 - Does output match expected vulnerable behavior?
 - Are there compensating controls (firewall, IPS)?
 - Is version check alone reliable?
 """
-    
+
     @staticmethod
     def generate_report(results: List[dict]) -> str:
         """Generate final report prompt"""
         results_json = json.dumps(results, indent=2)
-        
-        return f"""Generate a professional penetration test report from these CVE verification results:
+
+        return f"""Generate a professional penetration test report from these CVE
+        verification results:
 
 {results_json}
 
@@ -123,7 +141,7 @@ Include these sections:
 Format as professional markdown. Be concise but thorough.
 Use tables where appropriate. Include severity indicators.
 """
-    
+
     @staticmethod
     def summarize_session(session_summary: dict) -> str:
         """Summarize RAG session prompt"""
