@@ -76,11 +76,16 @@ class VectorStore:
         """Add a document to the vector store."""
         collection = self.get_or_create_collection(collection_name)
         
+        # Filter out None values from metadata as ChromaDB doesn't accept them
+        clean_metadata = {}
+        if metadata:
+            clean_metadata = {k: v for k, v in metadata.items() if v is not None}
+        
         try:
             collection.add(
                 ids=[doc_id],
                 documents=[text],
-                metadatas=[metadata or {}]
+                metadatas=[clean_metadata]
             )
             logger.debug(f"Added document {doc_id} to {collection_name}")
         except Exception as e:

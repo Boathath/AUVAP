@@ -190,17 +190,17 @@ class RAGManager:
         """Retrieve relevant context for a query."""
         contexts = []
         
-        # Build filter
-        filter_dict = {}
+        # Build filter - use proper ChromaDB syntax
+        filter_dict = None
         if cve_id:
-            filter_dict["cve_id"] = cve_id
+            filter_dict = {"cve_id": cve_id}
         
         # Search verification results
         verification_results = self.vector_store.search(
             collection_name=self.VERIFICATION_COLLECTION,
             query=query,
             n_results=n_results,
-            filter_metadata=filter_dict if filter_dict else None
+            filter_metadata=filter_dict
         )
         
         if verification_results:
@@ -226,7 +226,7 @@ class RAGManager:
             collection_name=self.FALSE_POSITIVE_COLLECTION,
             query=query,
             n_results=n_results,
-            filter_metadata=filter_dict if filter_dict else None
+            filter_metadata=filter_dict
         )
         
         if fp_results:
@@ -371,7 +371,7 @@ class RAGManager:
             collection_name=self.VERIFICATION_COLLECTION,
             query=cve_id,
             n_results=5,
-            filter_metadata={"cve_id": cve_id, "success": True}
+            filter_metadata={"cve_id": cve_id}
         )
         
         for res in results:

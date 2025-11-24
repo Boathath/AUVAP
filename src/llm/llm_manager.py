@@ -337,9 +337,19 @@ class LLMManager:
         }
 
         # Add optional parameters from model config
+        # Filter out unsupported parameters for Ollama
+        provider = model_config.get("provider", "")
         optional_params = ["top_p", "frequency_penalty", "presence_penalty", "stop", "timeout"]
+        
+        # Parameters not supported by Ollama
+        ollama_unsupported_params = {"frequency_penalty", "presence_penalty"}
+        
         for param in optional_params:
             if param in model_config and model_config[param] is not None:
+                # Skip unsupported parameters for Ollama
+                if provider == "ollama" and param in ollama_unsupported_params:
+                    logger.debug(f"Skipping unsupported parameter '{param}' for Ollama provider")
+                    continue
                 call_kwargs[param] = model_config[param]
 
         # Add user-provided kwargs (override model config)
@@ -436,9 +446,19 @@ class LLMManager:
         }
 
         # Add optional parameters from model config
+        # Filter out unsupported parameters for Ollama
+        provider = model_config.get("provider", "")
         optional_params = ["top_p", "frequency_penalty", "presence_penalty", "stop", "timeout"]
+        
+        # Parameters not supported by Ollama
+        ollama_unsupported_params = {"frequency_penalty", "presence_penalty"}
+        
         for param in optional_params:
             if param in model_config and model_config[param] is not None:
+                # Skip unsupported parameters for Ollama
+                if provider == "ollama" and param in ollama_unsupported_params:
+                    logger.debug(f"Skipping unsupported parameter '{param}' for Ollama provider")
+                    continue
                 call_kwargs[param] = model_config[param]
 
         # Add user-provided kwargs (override model config)
@@ -688,13 +708,13 @@ class LLMManager:
         test_model = model or self.default_model
 
         try:
-            response = self.call(prompt="Respond with 'OK'", model=test_model, max_tokens=10)
+            response = self.call(prompt="Connection test - respond briefly", model=test_model, max_tokens=50)
 
-            if response and "OK" in response.upper():
+            if response and len(response.strip()) > 0:
                 logger.info(f"Connection test passed for {test_model}")
                 return True
 
-            logger.warning(f"Unexpected response from {test_model}: {response}")
+            logger.warning(f"Empty response from {test_model}: {response}")
             return False
 
         except Exception as e:
@@ -750,6 +770,9 @@ class LLMManager:
                 # Add custom headers
                 if "headers" in model_config:
                     kwargs["extra_headers"] = model_config["headers"]
+
+                # Add litellm settings to drop unsupported parameters for providers like Ollama
+                kwargs["litellm_params"] = {"drop_params": True}
 
                 # Call LiteLLM
                 if not completion:
