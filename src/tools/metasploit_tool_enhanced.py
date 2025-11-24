@@ -216,6 +216,27 @@ class MetasploitToolEnhanced(Tool):
         if "payload too large" in output_lower or "payload size" in output_lower:
             analysis.append("PAYLOAD SIZE: Payload too large for available buffer")
 
+        # Safety mode blockers (DefangedMode, SafeMode, etc.)
+        if "defangedmode" in output_lower:
+            analysis.append(
+                "DEFANGEDMODE BLOCKED: Module requires DefangedMode to be disabled. "
+                "This is a safety feature for dangerous exploits."
+            )
+        if "safemode" in output_lower and ("disable" in output_lower or "proceed" in output_lower):
+            analysis.append(
+                "SAFEMODE BLOCKED: Module requires SafeMode to be disabled."
+            )
+        if "are you sure" in output_lower and "proceed" in output_lower:
+            analysis.append(
+                "CONFIRMATION REQUIRED: Module requires explicit confirmation to proceed. "
+                "Safety options may need to be disabled."
+            )
+        if "high probability" in output_lower and "crash" in output_lower:
+            analysis.append(
+                "CRASH WARNING: This exploit has high probability of crashing the target. "
+                "DefangedMode or similar safety should be disabled."
+            )
+
         # Target vulnerability status
         if "target is not vulnerable" in output_lower or "not vulnerable" in output_lower:
             analysis.append("NOT VULNERABLE: Target appears patched or immune")
@@ -299,6 +320,116 @@ class MetasploitToolEnhanced(Tool):
         ]
         module_lower = module_path.lower()
         return any(m in module_lower for m in force_exploit_modules)
+
+    def _get_required_server_options(
+        self, module_options: Dict[str, Any], target_ip: str
+    ) -> Dict[str, str]:
+        """
+        Dynamically detect and return server options that need to be set.
+        
+        Some exploits (like Log4Shell) require server options like SRVHOST
+        to be set to a routable IP address for callback-based exploitation.
+        
+        Args:
+            module_options: Dictionary of module options from Metasploit
+            target_ip: Target IP to derive local IP from
+            
+        Returns:
+            Dictionary of option_name -> value for required server options
+        """
+        server_options = {}
+        option_keys = list(module_options.keys()) if isinstance(module_options, dict) else []
+        
+        # Server options that need the local IP
+        local_ip_options = ["SRVHOST", "CALLBACK_HOST", "HTTP_SRVHOST"]
+        
+        local_ip = None  # Lazy initialization
+        
+        for opt_key in option_keys:
+            opt_upper = opt_key.upper()
+            if opt_upper in [o.upper() for o in local_ip_options]:
+                if local_ip is None:
+                    local_ip = self._get_local_ip(target_ip)
+                server_options[opt_key] = local_ip
+                self.logger.info(
+                    f"Detected server option '{opt_key}': setting to {local_ip}"
+                )
+        
+        return server_options
+
+    def _get_safety_bypass_options(self, module_options: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Dynamically detect and return safety options that need to be disabled.
+        
+        Many Metasploit modules have safety mechanisms that prevent exploitation
+        in automated scenarios. This method detects these options and returns
+        the appropriate values to disable them.
+        
+        This is scalable and works for any module with safety features.
+        
+        Args:
+            module_options: Dictionary of module options from Metasploit
+            
+        Returns:
+            Dictionary of option_name -> value to disable safety features
+        """
+        safety_options = {}
+        
+        # Known safety option patterns and their disable values
+        # Format: (option_name_pattern, disable_value, description)
+        # Note: AutoCheck is NOT included here - ForceExploit handles the case
+        # where checks fail. AutoCheck is useful for detecting non-vulnerable targets.
+        safety_patterns = [
+            # DefangedMode - prevents dangerous exploits from running
+            # This is the main blocker for exploits like SMBGhost (CVE-2020-0796)
+            ("DefangedMode", False, "Disables safety mode for dangerous exploits"),
+            # Some modules have SafeMode
+            ("SafeMode", False, "Disables safe mode restrictions"),
+            # Note: ForceExploit is handled separately in _module_needs_force_exploit
+        ]
+        
+        option_keys = list(module_options.keys()) if isinstance(module_options, dict) else []
+        
+        for pattern, disable_value, description in safety_patterns:
+            # Check for exact match or case-insensitive match
+            for opt_key in option_keys:
+                if opt_key.lower() == pattern.lower():
+                    safety_options[opt_key] = disable_value
+                    self.logger.info(f"Detected safety option '{opt_key}': {description}")
+                    break
+        
+        return safety_options
+
+    def _apply_safety_bypass(
+        self, exploit, module_options: Dict[str, Any], console_commands: List[str]
+    ) -> List[str]:
+        """
+        Apply safety bypass options to both RPC exploit object and console commands.
+        
+        Args:
+            exploit: Metasploit exploit module object
+            module_options: Dictionary of module options
+            console_commands: List of console commands being built
+            
+        Returns:
+            Updated list of console commands with safety bypasses
+        """
+        safety_options = self._get_safety_bypass_options(module_options)
+        
+        for option_name, option_value in safety_options.items():
+            # Try to set via RPC
+            try:
+                exploit[option_name] = option_value
+                self.logger.info(f"Set {option_name} to {option_value} via RPC")
+            except Exception as e:
+                self.logger.debug(f"Could not set {option_name} via RPC: {e}")
+            
+            # Also add to console commands for redundancy
+            value_str = str(option_value).lower()
+            console_commands.append(f"set {option_name} {value_str}")
+            self.logger.info(f"Added console command: set {option_name} {value_str}")
+        
+        return console_commands
 
     def _select_payload(
         self, module_path: str, requested_payload: str = "", target_platform: str = ""
@@ -567,6 +698,31 @@ class MetasploitToolEnhanced(Tool):
                 except Exception as e:
                     self.logger.debug(f"Could not set ForceExploit: {e}")
 
+            # Apply safety bypass options dynamically
+            # This handles DefangedMode, SafeMode, and other safety features
+            safety_console_commands = []
+            safety_options_applied = self._get_safety_bypass_options(module_options)
+            if safety_options_applied:
+                safety_console_commands = self._apply_safety_bypass(
+                    exploit, module_options, safety_console_commands
+                )
+                self.logger.info(
+                    f"Applied {len(safety_options_applied)} safety bypass options: "
+                    f"{list(safety_options_applied.keys())}"
+                )
+
+            # Apply required server options dynamically
+            # This handles SRVHOST, CALLBACK_HOST, etc. for callback-based exploits
+            server_options_applied = self._get_required_server_options(module_options, target)
+            for opt_name, opt_value in server_options_applied.items():
+                try:
+                    exploit[opt_name] = opt_value
+                    self.logger.info(f"Set {opt_name} to {opt_value}")
+                    # Also add to console commands for redundancy
+                    safety_console_commands.append(f"set {opt_name} {opt_value}")
+                except Exception as e:
+                    self.logger.debug(f"Could not set {opt_name}: {e}")
+
             # Set additional options if provided and supported
             additional_options = ["TARGETURI", "HTTPMethod", "SSL", "VHOST", "Proxies"]
             for option in additional_options:
@@ -602,6 +758,10 @@ class MetasploitToolEnhanced(Tool):
             if force_exploit or self._module_needs_force_exploit(module_path):
                 exploit_command += "set ForceExploit true\n"
                 self.logger.info("Console command will set ForceExploit=true")
+
+            # Add safety bypass commands (DefangedMode, SafeMode, etc.)
+            for safety_cmd in safety_console_commands:
+                exploit_command += f"{safety_cmd}\n"
 
             # Add additional options if provided
             for option in additional_options:
@@ -723,6 +883,9 @@ class MetasploitToolEnhanced(Tool):
                 if option in params and option in module_options:
                     commands.append(f"set {option} {params[option]}")
 
+            # Add safety bypass commands to the commands list
+            commands.extend(safety_console_commands)
+
             commands.append("exploit")
 
             return ToolResult(
@@ -741,6 +904,8 @@ class MetasploitToolEnhanced(Tool):
                     "port": port,
                     "payload_supported": payload_supported,
                     "lhost_lport_supported": lhost_lport_supported,
+                    "safety_options_applied": safety_options_applied,
+                    "server_options_applied": server_options_applied,
                     "module_options": list(module_options.keys()) if module_options else [],
                     "metasploit_commands": commands,
                     "parameters_sent": params,
