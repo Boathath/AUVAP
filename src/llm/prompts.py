@@ -81,22 +81,24 @@ CRITICAL: metasploit_exploit REQUIRES these parameters:
 - module: Metasploit module path (e.g., "exploit/windows/smb/ms17_010_eternalblue")
 - target: Target IP address
 - port: Target port number
-- payload: Payload to use (IMPORTANT - select based on target OS, see below)
-- lport: Local port for bind shell (required for bind_tcp payloads)
+- payload: Payload to use (see DYNAMIC PAYLOAD SELECTION below)
+- lport: Local port for bind shell (default: 4444)
 
-PAYLOAD SELECTION RULES (CRITICAL FOR SUCCESS):
-- exploit/unix/* or exploit/bsd/*: Use "cmd/unix/bind_perl" (NOT generic/shell_bind_tcp)
-- exploit/linux/*: Use "linux/x86/shell_bind_tcp" or "cmd/unix/bind_perl"
-- exploit/windows/*: Use "windows/x64/shell_bind_tcp" or "windows/meterpreter/bind_tcp"
-- exploit/multi/*: Check service type, prefer "cmd/unix/bind_perl" for Unix services
+DYNAMIC PAYLOAD SELECTION SYSTEM:
+The system automatically queries Metasploit for compatible payloads for each module.
+You do NOT need to guess payloads - compatible payloads are provided in the context.
 
-COMMON WORKING PAYLOADS BY CVE:
-- UnrealIRCd (CVE-2010-2075): "cmd/unix/bind_perl"
-- vsftpd 2.3.4: "cmd/unix/interact"
-- Samba usermap: "cmd/unix/bind_netcat"
-- Distcc: "cmd/unix/bind_perl"
-- Tomcat/Struts: "java/meterpreter/bind_tcp"
-- Apache mod_cgi/Shellshock: "cmd/unix/reverse_bash"
+PAYLOAD SELECTION PRIORITY:
+1. Use payloads from "COMPATIBLE PAYLOADS" section if provided in context
+2. If no compatible payloads listed, use "cmd/unix/bind_perl" for Unix/Linux
+3. For Windows targets, use "windows/x64/meterpreter/bind_tcp"
+4. Prefer "bind" payloads over "reverse" (more reliable in lab environments)
+
+PAYLOAD HINTS:
+- Bind payloads (bind_tcp, bind_perl) listen on target - more reliable
+- Meterpreter provides advanced post-exploitation features
+- Shell payloads are simpler but sufficient for verification
+- The system will automatically try fallback payloads if your choice fails
 
 NSE SCRIPT ENHANCEMENTS:
 - nmap_scan now supports NSE scripts for advanced vulnerability detection
@@ -497,20 +499,20 @@ SEVERITY: {cve.severity or 'UNKNOWN'}
 
 {evidence_context}
 
-PAYLOAD SELECTION RULES (CRITICAL FOR SUCCESS):
-- Unix/Linux exploits: Use "cmd/unix/bind_perl" or "cmd/unix/bind_netcat"
-- Windows exploits: Use "windows/x64/shell_bind_tcp" or "windows/meterpreter/bind_tcp"
-- Java exploits: Use "java/meterpreter/bind_tcp"
-- Multi-platform: Check target OS, prefer bind shells over reverse shells
-- ALWAYS set lport for bind payloads (use 4444)
+DYNAMIC PAYLOAD SELECTION:
+The system will automatically provide compatible payloads for the selected module.
+If compatible payloads are listed below, USE ONE OF THEM.
+If no list is provided, use these defaults:
+- Unix/Linux: "cmd/unix/bind_perl" (most reliable)
+- Windows: "windows/x64/meterpreter/bind_tcp"
+- Java: "java/meterpreter/bind_tcp"
+- Multi-platform: "cmd/unix/bind_perl"
 
-COMMON CVE TO MODULE MAPPINGS:
-- CVE-2010-2075 (UnrealIRCd): exploit/unix/irc/unreal_ircd_3281_backdoor
-- CVE-2008-0166 (OpenSSL Debian): exploit/multi/ssh/sshexec (with weak keys)
-- CVE-2011-2523 (vsftpd): exploit/unix/ftp/vsftpd_234_backdoor
-- CVE-2007-2447 (Samba): exploit/multi/samba/usermap_script
-- CVE-2014-6271 (Shellshock): exploit/multi/http/apache_mod_cgi_bash_env
-- CVE-2017-0144 (EternalBlue): exploit/windows/smb/ms17_010_eternalblue
+IMPORTANT: The payload selection system will automatically try fallback payloads
+if your chosen payload fails. You don't need to specify multiple payloads.
+Just choose the best one from the compatible list or use the default.
+
+ALWAYS set lport for bind payloads (use 4444)
 
 RESPOND WITH VALID JSON ONLY:
 {{

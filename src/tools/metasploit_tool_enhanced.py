@@ -3,11 +3,13 @@ import time
 import logging
 import subprocess
 import socket
+from typing import Dict, List, Optional, Any
 from src.tools.base import Tool, ToolResult
+from src.tools.payload_manager import PayloadManager, PayloadSelectionResult
 
 
 class MetasploitToolEnhanced(Tool):
-    """Enhanced Metasploit framework RPC wrapper with detailed output capture"""
+    """Enhanced Metasploit framework RPC wrapper with detailed output capture and dynamic payload selection"""
 
     def __init__(
         self,
@@ -25,6 +27,8 @@ class MetasploitToolEnhanced(Tool):
         self.timeout = timeout
         self.client = None
         self.logger = logging.getLogger(__name__)
+        self.payload_manager = PayloadManager()
+        self.payload_manager = PayloadManager()
 
     def _check_service_running(self) -> bool:
         """Check if Metasploit RPC service is running"""
@@ -107,6 +111,8 @@ class MetasploitToolEnhanced(Tool):
                     self.rpc_password, server=self.rpc_host, port=self.rpc_port
                 )
                 self.logger.info("Connected to Metasploit RPC")
+                # Update payload manager with client for dynamic payload queries
+                self.payload_manager.set_client(self.client)
             except Exception as e:
                 self.logger.error(f"Failed to connect to Metasploit: {e}")
                 raise
@@ -268,104 +274,101 @@ class MetasploitToolEnhanced(Tool):
             self.logger.debug(f"Could not determine local IP: {e}")
             return "127.0.0.1"
 
-    def _select_payload(self, module_path: str, requested_payload: str = "") -> str:
+    def _select_payload(
+        self, module_path: str, requested_payload: str = "", target_platform: str = ""
+    ) -> str:
         """
-        Select appropriate payload based on module type and target OS.
+        Select appropriate payload using dynamic Metasploit queries.
 
-        The module path typically indicates the target:
-        - exploit/unix/... -> Unix payloads (cmd/unix/bind_perl, etc.)
-        - exploit/linux/... -> Linux payloads
-        - exploit/windows/... -> Windows payloads
-        - exploit/multi/... -> Try generic, fall back to platform-specific
+        This method queries Metasploit for compatible payloads rather than
+        using hardcoded mappings, making it scalable for any module/CVE.
+
+        Args:
+            module_path: Full path to the exploit module
+            requested_payload: User/LLM requested payload (used as preference)
+            target_platform: Target platform hint (unix, windows, etc.)
+
+        Returns:
+            Selected payload path
         """
-        module_lower = module_path.lower()
-
-        # CVE-specific payload mappings for known exploits
-        # IMPORTANT: Prefer bind shells over reverse shells to avoid network routing issues
-        cve_payload_map = {
-            # IRC exploits
-            "unreal_ircd": "cmd/unix/bind_perl",
-            "irc": "cmd/unix/bind_perl",
-            # FTP exploits
-            "vsftpd_234": "cmd/unix/interact",
-            "proftpd": "cmd/unix/bind_perl",
-            # Misc Unix exploits
-            "distcc_exec": "cmd/unix/bind_perl",
-            "distcc": "cmd/unix/bind_perl",
-            # Samba exploits - use cmd/unix for better compatibility
-            "samba": "cmd/unix/bind_perl",
-            "is_known_pipename": "cmd/unix/bind_perl",
-            "usermap": "cmd/unix/bind_netcat",
-            # Database exploits - use bind shells
-            "postgres": "cmd/unix/bind_perl",
-            "mysql": "cmd/unix/bind_perl",
-            # Java exploits
-            "tomcat": "java/meterpreter/bind_tcp",
-            "java_rmi": "java/meterpreter/bind_tcp",
-            "jboss": "java/meterpreter/bind_tcp",
-            # Web exploits
-            "struts": "cmd/unix/bind_perl",
-            "apache_mod_cgi": "cmd/unix/bind_perl",
-            "shellshock": "cmd/unix/bind_perl",
-            "log4j": "cmd/unix/bind_perl",
-            "log4shell": "cmd/unix/bind_perl",
-            # PHP exploits
-            "php": "php/bind_perl",
-            # VNC exploits
-            "vnc": "cmd/unix/bind_perl",
-        }
-
-        # Check for known CVE patterns first
-        for pattern, payload in cve_payload_map.items():
-            if pattern in module_lower:
-                self.logger.info(
-                    f"Selected CVE-specific payload {payload} for module pattern '{pattern}'"
-                )
-                return payload
-
-        # OS-based payload selection
-        if "/unix/" in module_lower or "/bsd/" in module_lower:
-            payload = "cmd/unix/bind_perl"
-            self.logger.info(f"Selected Unix payload: {payload}")
-            return payload
-
-        elif "/linux/" in module_lower:
-            # Use cmd/unix/bind_perl for better cross-architecture compatibility
-            # linux/x86/shell_bind_tcp fails on 64-bit systems
-            payload = "cmd/unix/bind_perl"
-            self.logger.info(f"Selected Linux payload: {payload}")
-            return payload
-
-        elif "/windows/" in module_lower:
-            # Try x64 first for modern systems
-            payload = "windows/x64/shell_bind_tcp"
-            self.logger.info(f"Selected Windows payload: {payload}")
-            return payload
-
-        elif "/multi/" in module_lower:
-            # Multi-platform - check for Java/Python indicators
-            if "java" in module_lower or "tomcat" in module_lower:
-                payload = "java/meterpreter/bind_tcp"
-            elif "python" in module_lower:
-                payload = "python/meterpreter/bind_tcp"
-            elif "php" in module_lower:
-                payload = "php/bind_perl"
-            else:
-                # Default to cmd/unix for multi - most common in CTF/lab environments
-                payload = "cmd/unix/bind_perl"
-            self.logger.info(f"Selected multi-platform payload: {payload}")
-            return payload
-
-        # If nothing matched and a valid payload was requested, use it
-        if requested_payload and requested_payload not in ("", "generic/shell_bind_tcp"):
-            self.logger.info(f"Using requested payload: {requested_payload}")
-            return requested_payload
-
-        # Last resort - try cmd/unix/bind_perl (works on most Unix systems)
-        self.logger.warning(
-            f"Could not determine payload for {module_path}, defaulting to cmd/unix/bind_perl"
+        # First, try to get compatible payloads from Metasploit
+        result = self.payload_manager.select_best_payload(
+            module_path=module_path,
+            target_platform=target_platform,
+            preferred_type="bind",  # Prefer bind shells for lab environments
         )
-        return "cmd/unix/bind_perl"
+
+        # If user/LLM requested a specific payload, validate it
+        if requested_payload and requested_payload not in ("", "generic/shell_bind_tcp"):
+            is_valid, reason = self.payload_manager.validate_payload(
+                module_path, requested_payload
+            )
+            if is_valid:
+                self.logger.info(
+                    f"Using requested payload '{requested_payload}': {reason}"
+                )
+                return requested_payload
+            else:
+                self.logger.warning(
+                    f"Requested payload '{requested_payload}' is not compatible: {reason}. "
+                    f"Using dynamically selected payload instead."
+                )
+
+        # Use the dynamically selected payload
+        if result.selected_payload:
+            self.logger.info(
+                f"Dynamically selected payload '{result.selected_payload}': {result.selection_reason}"
+            )
+            return result.selected_payload
+
+        # Ultimate fallback
+        fallback = "cmd/unix/bind_perl"
+        self.logger.warning(
+            f"No compatible payload found for {module_path}, using fallback: {fallback}"
+        )
+        return fallback
+
+    def get_payload_info_for_llm(self, module_path: str) -> Dict[str, Any]:
+        """
+        Get payload information formatted for LLM consumption.
+
+        This allows the LLM to make informed payload decisions based on
+        actual Metasploit compatibility data.
+
+        Args:
+            module_path: Full path to the exploit module
+
+        Returns:
+            Dictionary with payload information for LLM prompts
+        """
+        self._connect()
+        return self.payload_manager.get_payload_info_for_llm(module_path)
+
+    def get_compatible_payloads(self, module_path: str) -> List[str]:
+        """
+        Get list of compatible payloads for a module.
+
+        Args:
+            module_path: Full path to the exploit module
+
+        Returns:
+            List of compatible payload paths
+        """
+        self._connect()
+        return self.payload_manager.get_compatible_payloads(module_path)
+
+    def get_fallback_payloads(self, module_path: str) -> List[str]:
+        """
+        Get ordered list of fallback payloads for a module.
+
+        Args:
+            module_path: Full path to the exploit module
+
+        Returns:
+            List of fallback payload paths in priority order
+        """
+        self._connect()
+        return self.payload_manager.get_all_fallbacks(module_path)
 
     def execute(self, **kwargs) -> ToolResult:
         """
@@ -468,15 +471,20 @@ class MetasploitToolEnhanced(Tool):
             payload_supported = True  # Assume supported, catch exceptions
             payload_set_successfully = False
 
-            # Try primary payload first, then fallbacks
-            payload_fallbacks = [
-                payload,  # Primary selection
-                "cmd/unix/bind_perl",  # Universal Unix fallback
-                "cmd/unix/reverse_perl",  # Reverse perl shell
-                "cmd/unix/interact",  # Simple interaction
-                "cmd/unix/bind_netcat",  # Netcat bind shell
-                "generic/shell_bind_tcp",  # Generic fallback
-            ]
+            # Get dynamic fallback payloads from PayloadManager
+            # This queries Metasploit for actual compatible payloads
+            dynamic_fallbacks = self.payload_manager.get_all_fallbacks(module_path)
+
+            # Build payload list: primary payload + dynamic fallbacks
+            payload_fallbacks = [payload]  # Start with selected payload
+            for fb in dynamic_fallbacks:
+                if fb not in payload_fallbacks:
+                    payload_fallbacks.append(fb)
+
+            self.logger.info(
+                f"Trying {len(payload_fallbacks)} payloads (dynamic selection): "
+                f"{payload_fallbacks[:5]}..."
+            )
 
             for try_payload in payload_fallbacks:
                 try:
@@ -490,7 +498,10 @@ class MetasploitToolEnhanced(Tool):
                     continue
 
             if not payload_set_successfully:
-                self.logger.warning("No compatible payload found, module may use built-in payload")
+                self.logger.warning(
+                    "No compatible payload found after trying dynamic fallbacks, "
+                    "module may use built-in payload"
+                )
                 payload_supported = False
 
             # ALWAYS try to set LHOST/LPORT - they're commonly needed for reverse/bind shells
