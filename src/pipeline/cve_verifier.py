@@ -195,7 +195,13 @@ class CVEVerifier:
                     "port": tool_result.metadata.get("port"),
                     "sessions": tool_result.metadata.get("sessions_established", 0),
                     "commands_used": tool_result.metadata.get("metasploit_commands", []),
-                    "parameters_sent": tool_result.metadata.get("parameters_sent", {})
+                    "parameters_sent": tool_result.metadata.get("parameters_sent", {}),
+                    # Add diagnostic fields for debugging failed exploits
+                    "exploit_output": tool_result.metadata.get("exploit_output", ""),
+                    "failure_analysis": tool_result.metadata.get("failure_analysis", ""),
+                    "payload_supported": tool_result.metadata.get("payload_supported"),
+                    "lhost_lport_supported": tool_result.metadata.get("lhost_lport_supported"),
+                    "module_options": tool_result.metadata.get("module_options", []),
                 }
 
             return result

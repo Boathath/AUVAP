@@ -155,7 +155,7 @@ class MetasploitToolEnhanced(Tool):
     def _analyze_exploit_output(self, output, session_count: int) -> str:
         """Analyze exploit output for specific failure patterns"""
         if not output:
-            return "No exploit output captured"
+            return "NO OUTPUT: No exploit output captured - check RPC connection"
         
         # Ensure output is a string
         if not isinstance(output, str):
@@ -164,54 +164,83 @@ class MetasploitToolEnhanced(Tool):
         output_lower = output.lower()
         analysis = []
         
+        # Success indicators (check first)
+        if session_count > 0:
+            analysis.append(f"SESSION ESTABLISHED: Successfully created {session_count} session(s)")
+            return "\n".join(analysis)
+        
+        # Metasploit-specific status patterns
+        if "[-]" in output:
+            # Extract error lines
+            for line in output.split("\n"):
+                if "[-]" in line:
+                    analysis.append(f"MSF ERROR: {line.strip()}")
+        
+        if "[*]" in output and "started" in output_lower:
+            analysis.append("EXPLOIT STARTED: Exploit handler/execution initiated")
+        
         # Connection failures
         if "connection refused" in output_lower:
-            analysis.append("❌ CONNECTION REFUSED: Target actively refused connection")
-        elif "connection timed out" in output_lower or "timeout" in output_lower:
-            analysis.append("⏰ TIMEOUT: Connection to target timed out")
-        elif "no route to host" in output_lower or "host unreachable" in output_lower:
-            analysis.append("🚫 NETWORK UNREACHABLE: Cannot reach target host")
-        elif "connection reset" in output_lower:
-            analysis.append("🔄 CONNECTION RESET: Target reset the connection")
+            analysis.append("CONNECTION REFUSED: Target port not open or service down")
+        if "connection timed out" in output_lower or "timed out" in output_lower:
+            analysis.append("TIMEOUT: Connection to target timed out")
+        if "no route to host" in output_lower or "host unreachable" in output_lower:
+            analysis.append("NETWORK UNREACHABLE: Cannot reach target host")
+        if "connection reset" in output_lower:
+            analysis.append("CONNECTION RESET: Target reset the connection")
+        if "econnrefused" in output_lower:
+            analysis.append("ECONNREFUSED: Socket connection refused by target")
         
-        # Authentication failures
-        if "password:" in output_lower or "login:" in output_lower:
-            analysis.append("🔐 AUTHENTICATION REQUIRED: Target requested credentials")
-        elif "authentication failed" in output_lower or "login failed" in output_lower:
-            analysis.append("❌ AUTHENTICATION FAILED: Invalid credentials provided")
-        elif "access denied" in output_lower or "permission denied" in output_lower:
-            analysis.append("🚫 ACCESS DENIED: Insufficient permissions")
+        # Payload/Handler issues
+        if "handler failed to bind" in output_lower:
+            analysis.append("HANDLER BIND FAILED: Could not bind payload handler port (port in use?)")
+        if "exploit aborted" in output_lower:
+            analysis.append("EXPLOIT ABORTED: Exploit was aborted before completion")
+        if "bad-chars" in output_lower:
+            analysis.append("BAD CHARS: Payload contains bad characters for this target")
+        if "payload too large" in output_lower or "payload size" in output_lower:
+            analysis.append("PAYLOAD SIZE: Payload too large for available buffer")
         
-        # Service/Port issues
-        if "port closed" in output_lower:
-            analysis.append("🔒 PORT CLOSED: Target port is not open")
-        elif "service not found" in output_lower or "service unknown" in output_lower:
-            analysis.append("❓ SERVICE UNKNOWN: Target service not recognized")
-        elif "exploit failed" in output_lower:
-            analysis.append("💥 EXPLOIT FAILED: Exploit execution failed")
-        
-        # Target not vulnerable
+        # Target vulnerability status
         if "target is not vulnerable" in output_lower or "not vulnerable" in output_lower:
-            analysis.append("✅ TARGET NOT VULNERABLE: Target appears patched or immune")
-        elif "exploit completed" in output_lower and session_count == 0:
-            analysis.append("⚠️ EXPLOIT COMPLETED BUT NO SESSION: Exploit ran but failed to establish shell")
+            analysis.append("NOT VULNERABLE: Target appears patched or immune")
+        if "this target may not be exploitable" in output_lower:
+            analysis.append("MAY NOT BE EXPLOITABLE: Target conditions not met")
+        if "incorrect version" in output_lower or "version mismatch" in output_lower:
+            analysis.append("VERSION MISMATCH: Target version doesn't match exploit requirements")
         
-        # Success indicators
-        if session_count > 0:
-            analysis.append(f"✅ SESSION ESTABLISHED: Successfully created {session_count} session(s)")
-        elif "exploit completed" in output_lower:
-            analysis.append("⚠️ EXPLOIT COMPLETED: No session obtained")
+        # IRC/UnrealIRCd specific patterns
+        if "ircd" in output_lower or "irc" in output_lower:
+            if "not an irc server" in output_lower:
+                analysis.append("NOT IRC: Target is not running IRC service")
+            if "unreal" not in output_lower and "backdoor" in output_lower:
+                analysis.append("WRONG IRC VERSION: May not be UnrealIRCd with backdoor")
         
-        # SSH specific patterns
-        if "ssh" in output_lower:
-            if "password authentication" in output_lower:
-                analysis.append("🔑 SSH PASSWORD AUTH: Target requires SSH password")
-            elif "publickey" in output_lower and "password" in output_lower:
-                analysis.append("🔑 SSH KEY AUTH: Target supports key-based authentication")
-            elif "connection refused" in output_lower:
-                analysis.append("🚫 SSH SERVICE DOWN: SSH service not running or blocked")
+        # Service identification issues
+        if "service not found" in output_lower or "unknown service" in output_lower:
+            analysis.append("SERVICE UNKNOWN: Target service not recognized")
+        if "could not connect" in output_lower:
+            analysis.append("CONNECTION FAILED: Could not establish connection to target")
         
-        return "\n".join(analysis) if analysis else "⚠️ UNKNOWN: No specific failure patterns detected"
+        # Exploit completion without session
+        if "exploit completed" in output_lower and session_count == 0:
+            analysis.append("NO SESSION: Exploit ran to completion but no shell obtained")
+            analysis.append("POSSIBLE CAUSES: Target patched, wrong payload, firewall blocking callback")
+        
+        # Authentication issues
+        if "authentication failed" in output_lower or "login failed" in output_lower:
+            analysis.append("AUTH FAILED: Invalid credentials")
+        if "access denied" in output_lower or "permission denied" in output_lower:
+            analysis.append("ACCESS DENIED: Insufficient permissions")
+        
+        # Add raw output excerpt if no patterns matched
+        if not analysis:
+            # Include first 500 chars of output for debugging
+            excerpt = output[:500].replace("\n", " | ")
+            analysis.append(f"UNKNOWN FAILURE: No specific pattern matched")
+            analysis.append(f"RAW OUTPUT: {excerpt}")
+        
+        return "\n".join(analysis)
     
     def _get_local_ip(self, target_ip: str) -> str:
         """Get local IP address used to reach the target"""
@@ -411,14 +440,36 @@ class MetasploitToolEnhanced(Tool):
             console.write(exploit_command)
             
             # Wait for execution and capture output
-            time.sleep(10)
-            exploit_output = console.read()
+            # Poll console until exploit completes or timeout
+            max_wait = 30  # seconds
+            poll_interval = 2
+            waited = 0
+            exploit_output = ""
+            
+            while waited < max_wait:
+                time.sleep(poll_interval)
+                waited += poll_interval
+                
+                console_data = console.read()
+                
+                # pymetasploit3 console.read() returns dict with 'data', 'busy', 'prompt'
+                if isinstance(console_data, dict):
+                    data = console_data.get("data", "")
+                    if data:
+                        exploit_output += data
+                    # Stop polling if console is no longer busy
+                    if not console_data.get("busy", False):
+                        break
+                elif isinstance(console_data, str):
+                    exploit_output += console_data
+                elif console_data is not None:
+                    exploit_output += str(console_data)
             
             # Ensure exploit_output is a string
-            if exploit_output is None:
-                exploit_output = ""
-            elif not isinstance(exploit_output, str):
-                exploit_output = str(exploit_output)
+            if not exploit_output:
+                exploit_output = "[No console output captured]"
+            
+            self.logger.debug(f"Captured exploit output ({len(exploit_output)} chars): {exploit_output[:500]}")
             
             # Check for sessions
             sessions = self.client.sessions.list
