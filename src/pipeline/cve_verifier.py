@@ -1494,8 +1494,35 @@ class CVEVerifier:
         self, tool_name: str, params: dict, cve: CVECandidate, force: bool
     ) -> ToolResult:
         """
-        Execute tool with exponential backoff retry logic
+        Execute tool with intelligent retry logic using adaptive rate limiting.
+        
+        Uses the ToolExecutor's execute_with_retry which integrates with
+        the AdaptiveRateLimiter for smart rate limit detection and backoff.
         """
+        # Check if tool executor has the new retry method
+        if hasattr(self.tool_executor, 'execute_with_retry'):
+            # Use the new adaptive retry mechanism
+            result = self.tool_executor.execute_with_retry(
+                tool_name=tool_name,
+                params=params,
+                cve=cve,
+                force=force,
+                max_retries=self.max_retries
+            )
+            
+            # Handle rate limit specific errors with additional context
+            if not result.success and result.metadata:
+                if result.metadata.get("can_retry"):
+                    wait_time = result.metadata.get("wait_time", 0)
+                    if wait_time > 0:
+                        self.logger.info(
+                            f"Rate limit detected for {cve.target}. "
+                            f"Wait time: {wait_time:.1f}s. Automatic retry will handle this."
+                        )
+            
+            return result
+        
+        # Fallback to legacy retry logic if new method not available
         last_error = None
         retry_count = 0
 
@@ -1518,6 +1545,16 @@ class CVEVerifier:
                 if result.metadata is None:
                     result.metadata = {}
                 result.metadata["retries"] = retry_count
+
+                # Check for rate limit in error - wait and retry
+                if not result.success and result.error:
+                    if "rate limit" in result.error.lower():
+                        wait_time = result.metadata.get("wait_time", 5)
+                        self.logger.warning(
+                            f"Rate limit detected, waiting {wait_time}s before retry"
+                        )
+                        time.sleep(wait_time)
+                        continue
 
                 # Success or definitive failure (not transient)
                 if result.success or not self._is_transient_error(result.error):
@@ -1543,7 +1580,9 @@ class CVEVerifier:
 
     def _is_transient_error(self, error_msg: Optional[str]) -> bool:
         """
-        Determine if an error is transient and worth retrying
+        Determine if an error is transient and worth retrying.
+        
+        Includes rate limit errors which are now handled by adaptive backoff.
         """
         if not error_msg:
             return False
@@ -1557,6 +1596,16 @@ class CVEVerifier:
             "resource temporarily unavailable",
             "too many open files",
             "service unavailable",
+            # Rate limit indicators - now transient with adaptive backoff
+            "rate limit",
+            "rate-limit",
+            "too many requests",
+            "throttle",
+            "throttled",
+            "slow down",
+            "try again later",
+            "429",
+            "503",
         ]
 
         return any(indicator in error_lower for indicator in transient_indicators)

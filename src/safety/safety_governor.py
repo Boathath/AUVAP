@@ -1,19 +1,40 @@
 import logging
-from typing import Tuple, List, Dict, Set
+from typing import Any, Callable, Tuple, List, Dict, Optional, Set
 from datetime import datetime
 from src.config.config_manager import ConfigManager
 from src.models.cve_candidate import CVECandidate
-from src.safety.rate_limiter import RateLimiter
+from src.safety.rate_limiter import RateLimiter, AdaptiveRateLimiter, RateLimitStatus
 from src.utils.logger import log_audit_event
 
+
 class SafetyGovernor:
-    """Enforce safety rules before exploitation"""
+    """Enforce safety rules before exploitation with adaptive rate limiting."""
     
     def __init__(self, config_manager: ConfigManager):
         self.config = config_manager.get_safety_config()
+        
+        # Get rate limit config with smart defaults
+        rate_config = self.config.get("rate_limiting", {})
+        
+        # Initialize adaptive rate limiter with configurable parameters
         self.rate_limiter = RateLimiter(
-            max_exploits=self.config.get('max_exploits_per_hour', 10)
+            max_exploits=rate_config.get("suggested_max_per_hour", 100),
+            window_hours=rate_config.get("window_hours", 1)
         )
+        
+        # Direct access to adaptive limiter for advanced operations
+        self._adaptive_limiter = self.rate_limiter._adaptive
+        
+        # Configure adaptive behavior from config
+        if rate_config.get("initial_delay"):
+            self._adaptive_limiter.initial_delay = rate_config["initial_delay"]
+        if rate_config.get("max_delay"):
+            self._adaptive_limiter.max_delay = rate_config["max_delay"]
+        if rate_config.get("max_retries"):
+            self._adaptive_limiter.max_retries = rate_config["max_retries"]
+        if rate_config.get("backoff_multiplier"):
+            self._adaptive_limiter.backoff_multiplier = rate_config["backoff_multiplier"]
+        
         self.logger = logging.getLogger(__name__)
         
         # Track bulk approvals and target authorizations for this session
@@ -45,10 +66,23 @@ class SafetyGovernor:
         if not self._authorize_target_runtime(cve):
             return False, "Target authorization denied"
         
-        # Check 3: Rate limiting
+        # Check 3: Rate limiting (now adaptive - learns from actual target responses)
         if not self.rate_limiter.allow_exploit(cve.target):
-            reason = f"Rate limit exceeded for {cve.target}"
-            self.logger.error(f"❌ {reason}")
+            stats = self.rate_limiter.get_stats(cve.target)
+            wait_time = self.rate_limiter.get_wait_time(cve.target)
+            
+            if wait_time > 0:
+                reason = (
+                    f"Rate limit detected for {cve.target}. "
+                    f"Wait {wait_time:.1f}s or use execute_with_retry() for automatic handling."
+                )
+            else:
+                reason = (
+                    f"Rate limit for {cve.target}. "
+                    f"Stats: {stats.get('consecutive_errors', 0)} consecutive errors, "
+                    f"detected limit: {stats.get('detected_limit', 'learning')}/min"
+                )
+            self.logger.warning(f"Rate limit: {reason}")
             return False, reason
         
         # Check 4: Severity approval requirement
@@ -250,3 +284,134 @@ class SafetyGovernor:
         self._bulk_approved_cves.clear()
         self._session_authorized_targets.clear()
         self.logger.info("Session authorizations cleared")
+    
+    def execute_with_retry(
+        self,
+        cve: CVECandidate,
+        operation: Callable[[], Any],
+        tool_name: str = "exploit",
+        force: bool = False
+    ) -> Tuple[bool, Any, str]:
+        """
+        Execute an exploitation operation with automatic retry on rate limits.
+        
+        This method handles:
+        - Safety authorization checks
+        - Automatic retry with exponential backoff
+        - Rate limit detection and adaptation
+        - Comprehensive error handling
+        
+        Args:
+            cve: The CVE candidate being exploited
+            operation: Callable that performs the actual exploitation
+            tool_name: Name of the tool for logging
+            force: Whether to bypass safety checks
+            
+        Returns:
+            Tuple of (success, result, message)
+        """
+        # First, check authorization
+        authorized, auth_reason = self.authorize_execution(cve, tool_name, force)
+        if not authorized:
+            return False, None, f"Authorization denied: {auth_reason}"
+        
+        # Execute with retry using adaptive rate limiter
+        success, result, message = self.rate_limiter.execute_with_retry(
+            target=cve.target,
+            operation=operation,
+            operation_name=f"{tool_name}:{cve.cve_id}"
+        )
+        
+        # Log the result
+        if success:
+            log_audit_event("exploit_success", {
+                "cve_id": cve.cve_id,
+                "target": cve.target,
+                "tool": tool_name,
+                "message": message
+            })
+        else:
+            log_audit_event("exploit_failed", {
+                "cve_id": cve.cve_id,
+                "target": cve.target,
+                "tool": tool_name,
+                "message": message
+            })
+        
+        return success, result, message
+    
+    def record_exploit_result(
+        self,
+        target: str,
+        success: bool,
+        response_time: float = 1.0,
+        error_message: Optional[str] = None
+    ) -> RateLimitStatus:
+        """
+        Record exploitation result for adaptive rate limiting.
+        
+        Call this after each exploit attempt to help the rate limiter
+        learn the target's actual limits.
+        
+        Args:
+            target: Target IP/host
+            success: Whether the exploit succeeded
+            response_time: Time taken for the operation
+            error_message: Error message if failed
+            
+        Returns:
+            Detected rate limit status
+        """
+        status = self.rate_limiter.record_result(
+            target=target,
+            success=success,
+            response_time=response_time,
+            error_message=error_message
+        )
+        
+        if status == RateLimitStatus.HARD_LIMIT:
+            self.logger.warning(
+                f"Hard rate limit detected for {target}. "
+                f"Automatic backoff applied."
+            )
+        elif status == RateLimitStatus.BLOCKED:
+            self.logger.error(
+                f"Target {target} appears to be blocking connections. "
+                f"Extended cooldown applied."
+            )
+        elif status == RateLimitStatus.SOFT_LIMIT:
+            self.logger.info(
+                f"Soft rate limit detected for {target}. "
+                f"Slowing down requests."
+            )
+        
+        return status
+    
+    def get_rate_limit_stats(self, target: str) -> Dict[str, Any]:
+        """
+        Get comprehensive rate limiting stats for a target.
+        
+        Args:
+            target: Target IP/host
+            
+        Returns:
+            Dictionary with rate limit statistics including:
+            - current_rate_per_minute: Current request rate
+            - detected_limit: Learned rate limit (if any)
+            - consecutive_errors: Number of consecutive errors
+            - in_cooldown: Whether target is in cooldown
+            - cooldown_remaining: Seconds until cooldown ends
+        """
+        return self.rate_limiter.get_stats(target)
+    
+    def reset_rate_limit(self, target: str) -> None:
+        """
+        Reset rate limiting for a target.
+        
+        Use this to clear learned rate limits and start fresh.
+        
+        Args:
+            target: Target IP/host to reset
+        """
+        self.rate_limiter.reset(target)
+        self.logger.info(f"Rate limit tracking reset for {target}")
