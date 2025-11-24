@@ -47,6 +47,7 @@ class NSEIntegration:
             'CVE-2021-44228': ['http-vuln-cve'],     # Log4j
             'CVE-2012-0022': ['rdp-vuln-ms12-020'],  # RDP
             'CVE-2008-4250': ['smb-vuln-ms08-067'],  # Conficker
+            'CVE-2014-3566': ['ssl-poodle', 'ssl-enum-ciphers'], # POODLE
         }
         
         suggested_scripts = base_scripts.copy()

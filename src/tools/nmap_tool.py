@@ -183,7 +183,14 @@ class NmapTool(Tool):
         
         # Add specific scripts
         if scripts:
-            script_list.extend(scripts)
+            # Sanitize scripts to fix common hallucinations
+            for script in scripts:
+                if script == 'ssl_version':
+                    # Map ssl_version to ssl-enum-ciphers if not already present
+                    if 'ssl-enum-ciphers' not in scripts and 'ssl-enum-ciphers' not in script_list:
+                        script_list.append('ssl-enum-ciphers')
+                    continue
+                script_list.append(script)
         
         # Add category-based scripts
         if categories:
@@ -195,7 +202,8 @@ class NmapTool(Tool):
         if not script_list:
             script_list = ['vulners', 'vulscan']
         
-        return ','.join(script_list)
+        # Remove duplicates
+        return ','.join(list(set(script_list)))
     
     def get_available_scripts(self) -> Dict[str, List[str]]:
         """Get available NSE scripts and categories"""
