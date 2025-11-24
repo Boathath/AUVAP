@@ -1,18 +1,59 @@
 """
 NSE integration utilities for LLM manager.
+
+Uses a category-first approach with vulners for automatic CVE detection,
+falling back to specific scripts only when they have dedicated NSE implementations.
 """
 
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from src.utils.logger import logger
 
 
 class NSEIntegration:
     """NSE script selection and integration utilities."""
     
-    @staticmethod
-    def suggest_nse_scripts_for_cve(cve_id: str, service: str, port: str, version: str = None) -> List[str]:
+    # CVEs with dedicated NSE scripts - only add CVEs that have specific scripts
+    CVE_SCRIPT_MAP: Dict[str, str] = {
+        "CVE-2017-0144": "smb-vuln-ms17-010",  # EternalBlue
+        "CVE-2008-4250": "smb-vuln-ms08-067",  # Conficker
+        "CVE-2017-5638": "http-vuln-cve2017-5638",  # Struts2
+        "CVE-2014-6271": "http-shellshock",  # Shellshock
+        "CVE-2014-0160": "ssl-heartbleed",  # Heartbleed
+        "CVE-2014-3566": "ssl-poodle",  # POODLE
+        "CVE-2012-0002": "rdp-vuln-ms12-020",  # RDP
+        "CVE-2015-4000": "ssl-dh-params",  # Logjam
+    }
+    
+    # CVEs that can be detected via ssl-enum-ciphers (cipher/protocol issues)
+    SSL_CIPHER_CVES = {
+        "CVE-2015-2808",  # RC4/Bar Mitzvah
+        "CVE-2015-0204",  # FREAK
+        "CVE-2016-2183",  # SWEET32
+        "CVE-2014-3566",  # POODLE (also has dedicated script)
+        "CVE-2011-3389",  # BEAST
+    }
+    
+    @classmethod
+    def get_script_for_cve(cls, cve_id: str) -> Optional[str]:
+        """Get the specific NSE script for a CVE if one exists."""
+        return cls.CVE_SCRIPT_MAP.get(cve_id.upper())
+    
+    @classmethod
+    def suggest_nse_scripts_for_cve(
+        cls,
+        cve_id: str,
+        service: str,
+        port: str,
+        version: Optional[str] = None
+    ) -> List[str]:
         """
         Suggest NSE scripts based on CVE and service information.
+        
+        Strategy:
+        1. Always include 'vulners' for automatic CVE detection
+        2. Add CVE-specific script if one exists
+        3. Add ssl-enum-ciphers for SSL/TLS related CVEs
+        4. Use 'vuln' category as fallback for comprehensive scanning
         
         Args:
             cve_id: CVE identifier
@@ -23,63 +64,44 @@ class NSEIntegration:
         Returns:
             List of recommended NSE scripts
         """
-        # Base vulnerability scripts
-        base_scripts = ['vulners', 'vulscan']
+        scripts: List[str] = []
+        cve_upper = cve_id.upper()
         
-        # Service-specific script mapping
-        service_scripts = {
-            'http': ['http-vuln-cve', 'http-title', 'http-server-header', 'http-methods', 'http-enum'],
-            'https': ['http-vuln-cve', 'http-title', 'http-server-header', 'http-methods', 'http-enum', 'ssl-enum-ciphers'],
-            'ssh': ['ssh-vuln-cve', 'ssh-hostkey', 'ssh-auth-methods'],
-            'smb': ['smb-vuln-ms17-010', 'smb-vuln-ms08-067', 'smb-enum-shares'],
-            'ftp': ['ftp-vuln-cve', 'ftp-anon'],
-            'mysql': ['mysql-vuln-cve', 'mysql-info'],
-            'postgresql': ['postgresql-vuln-cve', 'postgresql-info'],
-            'rdp': ['rdp-vuln-ms12-020', 'rdp-enum-encryption'],
-            'vnc': ['vnc-vuln-auth-bypass', 'realvnc-auth-bypass']
-        }
+        # 1. Check for CVE-specific script
+        specific_script = cls.get_script_for_cve(cve_upper)
+        if specific_script:
+            scripts.append(specific_script)
         
-        # CVE-specific script mapping
-        cve_scripts = {
-            'CVE-2017-0144': ['smb-vuln-ms17-010'],  # EternalBlue
-            'CVE-2017-5638': ['http-vuln-cve'],      # Struts2
-            'CVE-2014-6271': ['http-vuln-cve'],      # Shellshock
-            'CVE-2021-44228': ['http-vuln-cve'],     # Log4j
-            'CVE-2012-0022': ['rdp-vuln-ms12-020'],  # RDP
-            'CVE-2008-4250': ['smb-vuln-ms08-067'],  # Conficker
-            'CVE-2014-3566': ['ssl-poodle', 'ssl-enum-ciphers'], # POODLE
-        }
+        # 2. Check for SSL cipher-related CVEs
+        if cve_upper in cls.SSL_CIPHER_CVES:
+            scripts.append("ssl-enum-ciphers")
         
-        suggested_scripts = base_scripts.copy()
+        # 3. Add vulners for automatic CVE detection based on service version
+        scripts.append("vulners")
         
-        # Add service-specific scripts
-        service_lower = service.lower()
-        if service_lower in service_scripts:
-            suggested_scripts.extend(service_scripts[service_lower])
-        
-        # Add CVE-specific scripts
-        if cve_id in cve_scripts:
-            suggested_scripts.extend(cve_scripts[cve_id])
-        
-        # Add SSL/TLS scripts for secure ports
-        if port and port in ['443', '8443', '993', '995', '465', '636'] or service_lower in ['https', 'imaps', 'pop3s', 'smtps', 'ldaps']:
-            suggested_scripts.append('ssl-enum-ciphers')
+        # 4. If no specific script found, suggest using vuln category
+        if not specific_script and cve_upper not in cls.SSL_CIPHER_CVES:
+            # For unknown CVEs, vuln category does comprehensive checking
+            scripts.append("vuln")
         
         # Remove duplicates while preserving order
         seen = set()
-        unique_scripts = []
-        for script in suggested_scripts:
-            if script not in seen:
-                seen.add(script)
-                unique_scripts.append(script)
+        unique_scripts = [s for s in scripts if not (s in seen or seen.add(s))]
         
         logger.debug(f"Suggested NSE scripts for {cve_id} ({service}:{port}): {unique_scripts}")
         return unique_scripts
     
-    @staticmethod
-    def generate_nse_scan_command(cve_id: str, target: str, port: str, service: str, version: str = None) -> Dict[str, Any]:
+    @classmethod
+    def generate_nse_scan_command(
+        cls,
+        cve_id: str,
+        target: str,
+        port: str,
+        service: str,
+        version: Optional[str] = None
+    ) -> Dict[str, Any]:
         """
-        Generate NSE scan command parameters for LLM.
+        Generate NSE scan command parameters.
         
         Args:
             cve_id: CVE identifier
@@ -91,16 +113,26 @@ class NSEIntegration:
         Returns:
             Dictionary with nmap_scan parameters including NSE scripts
         """
-        # Get suggested scripts
-        suggested_scripts = NSEIntegration.suggest_nse_scripts_for_cve(cve_id, service, port, version)
+        suggested_scripts = cls.suggest_nse_scripts_for_cve(
+            cve_id, service, port, version
+        )
         
-        # Build scan parameters
-        scan_params = {
-            'target': target,
-            'port': port,
-            'scan_type': 'nse',  # Use NSE scan type
-            'nse_scripts': suggested_scripts,
-            'output_format': 'xml'  # XML format for better parsing
+        # Separate scripts from categories for proper handling
+        categories = [s for s in suggested_scripts if s == "vuln"]
+        scripts = [s for s in suggested_scripts if s != "vuln"]
+        
+        scan_params: Dict[str, Any] = {
+            "target": target,
+            "port": port,
+            "scan_type": "nse",
+            "nse_scripts": scripts,
+            "nse_categories": categories,
+            "output_format": "xml",
         }
         
         return scan_params
+    
+    @classmethod
+    def is_cve_scannable(cls, cve_id: str) -> bool:
+        """Check if there's a specific NSE script for this CVE."""
+        return cve_id.upper() in cls.CVE_SCRIPT_MAP

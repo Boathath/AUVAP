@@ -1,47 +1,47 @@
 import subprocess
 import time
 import logging
-from typing import Optional, List, Dict
+import os
+from pathlib import Path
+from typing import Optional, List, Dict, Set
 from src.tools.base import Tool, ToolResult
 
 class NmapTool(Tool):
     """Nmap scanner wrapper with NSE support"""
+    
+    # Default NSE script directories
+    NSE_SCRIPT_PATHS = [
+        "/usr/share/nmap/scripts",
+        "/usr/local/share/nmap/scripts",
+        "/opt/homebrew/share/nmap/scripts",  # macOS Homebrew
+    ]
     
     def __init__(self, timeout: int = 30):
         super().__init__(name="nmap_scan", description="Nmap network scanner with NSE script support")
         self.timeout = timeout
         self.logger = logging.getLogger(__name__)
         
-        # Common NSE script categories
+        # Cache of available scripts (discovered dynamically)
+        self._available_scripts: Optional[Set[str]] = None
+        
+        # NSE categories - these are built-in to nmap and always work
         self.nse_categories = {
-            'vuln': ['vuln'],
-            'exploit': ['exploit'],
-            'auth': ['auth'],
-            'brute': ['brute'],
-            'discovery': ['discovery'],
-            'safe': ['safe'],
-            'external': ['external'],
-            'intrusive': ['intrusive']
+            'vuln', 'exploit', 'auth', 'brute', 'discovery',
+            'safe', 'external', 'intrusive', 'default', 'version'
         }
         
-        # Popular NSE scripts for vulnerability scanning
-        self.popular_scripts = [
-            'vulners',
-            'vulscan', 
-            'http-vuln-cve',
-            'http-vuln-cve2017-5638',
-            'smb-vuln-ms17-010',
-            'smb-vuln-ms08-067',
-            'ssl-enum-ciphers',
-            'http-title',
-            'http-server-header',
-            'http-methods',
-            'ftp-anon',
-            'ssh-hostkey',
-            'ssh-auth-methods',
-            'mysql-info',
-            'postgresql-info'
-        ]
+        # CVE-specific scripts that definitely exist in nmap
+        # Only include scripts with dedicated CVE implementations
+        self.cve_script_map = {
+            'CVE-2017-0144': 'smb-vuln-ms17-010',  # EternalBlue
+            'CVE-2008-4250': 'smb-vuln-ms08-067',  # Conficker
+            'CVE-2017-5638': 'http-vuln-cve2017-5638',  # Struts2
+            'CVE-2014-6271': 'http-shellshock',  # Shellshock
+            'CVE-2014-0160': 'ssl-heartbleed',  # Heartbleed
+            'CVE-2014-3566': 'ssl-poodle',  # POODLE
+            'CVE-2012-0002': 'rdp-vuln-ms12-020',  # RDP
+            'CVE-2015-4000': 'ssl-dh-params',  # Logjam
+        }
     
     def execute(self, **kwargs) -> ToolResult:
         """
@@ -178,88 +178,155 @@ class NmapTool(Tool):
         return True
     
     def _build_nse_script_args(self, scripts: List[str], categories: List[str]) -> str:
-        """Build NSE script argument string"""
+        """Build NSE script argument string with dynamic validation."""
         script_list = []
         
-        # Add specific scripts
-        if scripts:
-            # Sanitize scripts to fix common hallucinations
-            for script in scripts:
-                if script == 'ssl_version':
-                    # Map ssl_version to ssl-enum-ciphers if not already present
-                    if 'ssl-enum-ciphers' not in scripts and 'ssl-enum-ciphers' not in script_list:
-                        script_list.append('ssl-enum-ciphers')
-                    continue
-                script_list.append(script)
+        # Script name corrections for common LLM hallucinations
+        script_corrections = {
+            'ssl_version': 'ssl-enum-ciphers',
+            'http-vuln-cve': 'vuln',  # Use vuln category instead
+            'ssh-vuln-cve': 'vuln',
+            'ftp-vuln-cve': 'vuln',
+            'mysql-vuln-cve': 'vuln',
+            'postgresql-vuln-cve': 'vuln',
+            'postgresql-info': 'pgsql-brute',
+            'vnc-vuln-auth-bypass': 'realvnc-auth-bypass',
+        }
         
-        # Add category-based scripts
+        # Add categories first (these always work)
         if categories:
             for category in categories:
-                if category in self.nse_categories:
-                    script_list.extend(self.nse_categories[category])
+                if category in self.nse_categories and category not in script_list:
+                    script_list.append(category)
         
-        # Default to popular scripts if nothing specified
+        # Add specific scripts with validation
+        if scripts:
+            for script in scripts:
+                # Apply corrections for known bad script names
+                if script in script_corrections:
+                    corrected = script_corrections[script]
+                    self.logger.debug(f"Correcting script {script} -> {corrected}")
+                    script = corrected
+                
+                # Validate script exists (or is a category)
+                if not self._validate_script(script):
+                    self.logger.warning(f"Skipping unavailable NSE script: {script}")
+                    continue
+                
+                if script not in script_list:
+                    script_list.append(script)
+        
+        # Default: use vulners for CVE detection + vuln category
         if not script_list:
-            script_list = ['vulners', 'vulscan']
+            script_list = ['vulners']
         
-        # Remove duplicates
-        return ','.join(list(set(script_list)))
+        return ','.join(script_list)
     
     def get_available_scripts(self) -> Dict[str, List[str]]:
         """Get available NSE scripts and categories"""
         return {
-            'categories': list(self.nse_categories.keys()),
-            'popular_scripts': self.popular_scripts
+            'categories': list(self.nse_categories),
+            'installed_scripts': list(self._discover_available_scripts())
         }
     
+    def _discover_available_scripts(self) -> Set[str]:
+        """Dynamically discover available NSE scripts on the system."""
+        if self._available_scripts is not None:
+            return self._available_scripts
+        
+        scripts = set()
+        
+        for script_path in self.NSE_SCRIPT_PATHS:
+            path = Path(script_path)
+            if path.exists():
+                for script_file in path.glob("*.nse"):
+                    # Strip .nse extension to get script name
+                    scripts.add(script_file.stem)
+                break  # Use first valid path
+        
+        if not scripts:
+            # Fallback: try to get scripts from nmap itself
+            try:
+                result = subprocess.run(
+                    ["nmap", "--script-help", "default"],
+                    capture_output=True,
+                    text=True,
+                    timeout=10
+                )
+                # This at least confirms nmap is working
+                self.logger.debug("NSE scripts directory not found, using category-based approach")
+            except Exception as e:
+                self.logger.warning(f"Could not discover NSE scripts: {e}")
+        
+        self._available_scripts = scripts
+        self.logger.debug(f"Discovered {len(scripts)} NSE scripts")
+        return scripts
+    
+    def _validate_script(self, script: str) -> bool:
+        """Check if a script exists on the system."""
+        # Categories are always valid
+        if script in self.nse_categories:
+            return True
+        
+        available = self._discover_available_scripts()
+        if available:
+            return script in available
+        
+        # If we can't discover scripts, allow it and let nmap validate
+        return True
+    
+    def get_script_for_cve(self, cve_id: str) -> Optional[str]:
+        """Get the specific NSE script for a CVE if one exists."""
+        script = self.cve_script_map.get(cve_id.upper())
+        if script and self._validate_script(script):
+            return script
+        return None
+    
     def suggest_scripts_for_service(self, service: str, port: str) -> List[str]:
-        """Suggest NSE scripts based on service and port"""
+        """Suggest NSE scripts based on service and port.
+        
+        Uses dynamic validation to only return scripts that exist on the system.
+        Falls back to 'vuln' category if specific scripts aren't available.
+        """
         service = service.lower()
         port_num = int(port) if port and port.isdigit() else 0
         
-        suggestions = []
+        # Service-specific script candidates
+        service_scripts: Dict[str, List[str]] = {
+            'http': ['http-title', 'http-server-header', 'http-methods', 'http-shellshock'],
+            'https': ['http-title', 'http-server-header', 'ssl-enum-ciphers', 'ssl-heartbleed'],
+            'smb': ['smb-vuln-ms17-010', 'smb-vuln-ms08-067', 'smb-os-discovery'],
+            'ssh': ['ssh-hostkey', 'ssh-auth-methods', 'ssh2-enum-algos'],
+            'ftp': ['ftp-anon', 'ftp-syst'],
+            'mysql': ['mysql-info'],
+            'postgresql': [],  # No reliable scripts, use vuln category
+            'rdp': ['rdp-vuln-ms12-020'],
+        }
         
-        # Service-specific suggestions
-        if service in ['http', 'https', 'http-proxy', 'http-alt']:
-            suggestions.extend([
-                'http-vuln-cve',
-                'http-title',
-                'http-server-header',
-                'http-methods',
-                'http-enum'
-            ])
-        elif service in ['smb', 'microsoft-ds', 'netbios-ssn']:
-            suggestions.extend([
-                'smb-vuln-ms17-010',
-                'smb-vuln-ms08-067',
-                'smb-enum-shares'
-            ])
-        elif service == 'ssh':
-            suggestions.extend([
-                'ssh-hostkey',
-                'ssh-auth-methods',
-                'ssh-vuln-cve'
-            ])
-        elif service == 'ftp':
-            suggestions.extend([
-                'ftp-anon',
-                'ftp-vuln-cve'
-            ])
-        elif service == 'mysql':
-            suggestions.extend(['mysql-info', 'mysql-vuln-cve'])
-        elif service == 'postgresql':
-            suggestions.extend(['postgresql-info', 'postgresql-vuln-cve'])
+        # Map service aliases
+        service_aliases = {
+            'http-proxy': 'http', 'http-alt': 'http',
+            'microsoft-ds': 'smb', 'netbios-ssn': 'smb',
+        }
+        service = service_aliases.get(service, service)
         
-        # Port-based suggestions
-        if port_num in [80, 443, 8080, 8443]:
-            if 'http-vuln-cve' not in suggestions:
-                suggestions.append('http-vuln-cve')
-        elif port_num in [445, 139]:
-            if 'smb-vuln-ms17-010' not in suggestions:
-                suggestions.append('smb-vuln-ms17-010')
+        candidates = service_scripts.get(service, [])
         
-        # Always include vulnerability scanning
-        if 'vulners' not in suggestions:
+        # Add SSL scripts for secure ports
+        if port_num in [443, 8443, 993, 995, 465]:
+            candidates.extend(['ssl-enum-ciphers', 'ssl-heartbleed', 'ssl-poodle'])
+        
+        # Validate each script exists, filter to only valid ones
+        suggestions = [s for s in candidates if self._validate_script(s)]
+        
+        # Always include vulners for automatic CVE detection
+        if self._validate_script('vulners'):
             suggestions.append('vulners')
         
-        return suggestions
+        # If no specific scripts available, fall back to vuln category
+        if not suggestions:
+            suggestions = ['vuln']
+        
+        # Remove duplicates while preserving order
+        seen = set()
+        return [s for s in suggestions if not (s in seen or seen.add(s))]
