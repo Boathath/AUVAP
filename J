@@ -1,11 +1,11 @@
-# Nmap 7.95 scan initiated Mon Nov 24 08:18:52 2025 as: /usr/lib/nmap/nmap --privileged -oJ -sV --script vulners -p 513 - 192.168.187.129
+# Nmap 7.95 scan initiated Mon Nov 24 08:53:39 2025 as: /usr/lib/nmap/nmap --privileged -oJ -sV --script vulners -p 514 - 192.168.187.129
 Failed to resolve "-".
 Bare '-': did you put a space between '--'?
 Nmap scan report for 192.168.187.129
-Host is up (0.00068s latency).
+Host is up (0.00052s latency).
 
-PORT    STATE SERVICE VERSION
-513/tcp open  login
+PORT    STATE SERVICE    VERSION
+514/tcp open  tcpwrapped
 
 Service detection performed. Please report any incorrect results at https://nmap.org/submit/ .
-# Nmap done at Mon Nov 24 08:18:58 2025 -- 1 IP address (1 host up) scanned in 6.35 seconds
+# Nmap done at Mon Nov 24 08:53:39 2025 -- 1 IP address (1 host up) scanned in 0.33 seconds
