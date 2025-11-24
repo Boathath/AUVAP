@@ -3,12 +3,30 @@ Dynamic Payload Manager for Metasploit Integration.
 
 This module provides intelligent, scalable payload selection by querying
 Metasploit directly for compatible payloads rather than using hardcoded mappings.
+
+Key Features:
+- Queries Metasploit RPC for module metadata (platform, arch, targets)
+- Dynamically determines OS from compatible payloads
+- No hardcoded CVE or module mappings
+- Automatically scales to new modules/CVEs
 """
 
 import logging
 import re
 from typing import Dict, List, Optional, Tuple, Any
 from dataclasses import dataclass, field
+
+
+@dataclass
+class ModuleMetadata:
+    """Metadata about a Metasploit module."""
+
+    name: str
+    platforms: List[str] = field(default_factory=list)
+    architectures: List[str] = field(default_factory=list)
+    targets: List[str] = field(default_factory=list)
+    default_target: int = 0
+    description: str = ""
 
 
 @dataclass
@@ -31,6 +49,8 @@ class PayloadSelectionResult:
     compatible_payloads: List[str]
     selection_reason: str
     fallback_payloads: List[str] = field(default_factory=list)
+    detected_platform: str = ""
+    detected_arch: str = ""
 
 
 class PayloadManager:
@@ -91,11 +111,169 @@ class PayloadManager:
         self.msf_client = msf_client
         self.logger = logging.getLogger(__name__)
         self._payload_cache: Dict[str, List[str]] = {}
+        self._metadata_cache: Dict[str, ModuleMetadata] = {}
 
     def set_client(self, msf_client) -> None:
         """Set or update the Metasploit RPC client."""
         self.msf_client = msf_client
         self._payload_cache.clear()
+        self._metadata_cache.clear()
+
+    def get_module_metadata(self, module_path: str) -> ModuleMetadata:
+        """
+        Query Metasploit for module metadata including platform and architecture.
+
+        This is the key method for dynamic OS detection - it queries
+        Metasploit directly rather than parsing module paths.
+
+        Args:
+            module_path: Full path to the exploit module
+
+        Returns:
+            ModuleMetadata with platform, arch, and target information
+        """
+        # Check cache
+        if module_path in self._metadata_cache:
+            return self._metadata_cache[module_path]
+
+        metadata = ModuleMetadata(name=module_path)
+
+        if not self.msf_client:
+            return metadata
+
+        try:
+            # Method 1: Use module.info RPC call
+            result = self.msf_client.call("module.info", ["exploit", module_path])
+            if result and isinstance(result, dict):
+                # Extract platforms
+                platforms = result.get("platform", [])
+                if isinstance(platforms, str):
+                    platforms = [platforms]
+                metadata.platforms = platforms
+
+                # Extract architectures
+                archs = result.get("arch", [])
+                if isinstance(archs, str):
+                    archs = [archs]
+                metadata.architectures = archs
+
+                # Extract targets
+                targets = result.get("targets", [])
+                if isinstance(targets, list):
+                    metadata.targets = [
+                        t.get("name", str(t)) if isinstance(t, dict) else str(t)
+                        for t in targets
+                    ]
+
+                metadata.default_target = result.get("default_target", 0)
+                metadata.description = result.get("description", "")
+
+                self.logger.info(
+                    f"Module {module_path}: platforms={metadata.platforms}, "
+                    f"archs={metadata.architectures}"
+                )
+        except Exception as e:
+            self.logger.debug(f"Failed to get module info via RPC: {e}")
+
+        # Method 2: Try loading the module directly
+        if not metadata.platforms:
+            try:
+                exploit = self.msf_client.modules.use("exploit", module_path)
+                if hasattr(exploit, "info") and isinstance(exploit.info, dict):
+                    info = exploit.info
+                    if "platform" in info:
+                        platforms = info["platform"]
+                        metadata.platforms = (
+                            [platforms] if isinstance(platforms, str) else platforms
+                        )
+                    if "arch" in info:
+                        archs = info["arch"]
+                        metadata.architectures = (
+                            [archs] if isinstance(archs, str) else archs
+                        )
+            except Exception as e:
+                self.logger.debug(f"Failed to load module for metadata: {e}")
+
+        # Cache the result
+        self._metadata_cache[module_path] = metadata
+        return metadata
+
+    def detect_platform_from_payloads(self, payloads: List[str]) -> Tuple[str, str]:
+        """
+        Dynamically detect platform and architecture from compatible payloads.
+
+        This is a fallback method that analyzes payload names to determine
+        the target platform. This works even without module.info data.
+
+        Args:
+            payloads: List of compatible payload paths
+
+        Returns:
+            Tuple of (platform, architecture)
+        """
+        if not payloads:
+            return ("unknown", "unknown")
+
+        # Count platform occurrences in payloads
+        platform_counts: Dict[str, int] = {}
+        arch_counts: Dict[str, int] = {}
+
+        # Platform patterns to look for in payload names
+        platform_patterns = {
+            "windows": ["windows/", "win/"],
+            "linux": ["linux/"],
+            "unix": ["unix/", "cmd/unix"],
+            "osx": ["osx/", "apple_ios/"],
+            "java": ["java/"],
+            "python": ["python/"],
+            "php": ["php/"],
+            "ruby": ["ruby/"],
+            "nodejs": ["nodejs/"],
+            "android": ["android/"],
+        }
+
+        # Architecture patterns
+        arch_patterns = {
+            "x64": ["x64/", "/x64", "64"],
+            "x86": ["x86/", "/x86", "86"],
+            "arm": ["arm/", "aarch"],
+            "mips": ["mips/"],
+            "ppc": ["ppc/"],
+        }
+
+        for payload in payloads:
+            payload_lower = payload.lower()
+
+            # Detect platform
+            for platform, patterns in platform_patterns.items():
+                for pattern in patterns:
+                    if pattern in payload_lower:
+                        platform_counts[platform] = platform_counts.get(platform, 0) + 1
+                        break
+
+            # Detect architecture
+            for arch, patterns in arch_patterns.items():
+                for pattern in patterns:
+                    if pattern in payload_lower:
+                        arch_counts[arch] = arch_counts.get(arch, 0) + 1
+                        break
+
+        # Return most common platform and arch
+        detected_platform = "unknown"
+        detected_arch = "unknown"
+
+        if platform_counts:
+            detected_platform = max(
+                platform_counts.keys(), key=lambda k: platform_counts[k]
+            )
+
+        if arch_counts:
+            detected_arch = max(arch_counts.keys(), key=lambda k: arch_counts[k])
+
+        self.logger.debug(
+            f"Detected from payloads: platform={detected_platform}, arch={detected_arch}"
+        )
+        return (detected_platform, detected_arch)
 
     def get_compatible_payloads(self, module_path: str) -> List[str]:
         """
@@ -219,23 +397,46 @@ class PayloadManager:
         preferred_type: str = "bind",
     ) -> PayloadSelectionResult:
         """
-        Select the best payload for a module.
+        Select the best payload for a module using dynamic detection.
+
+        This method uses a multi-tier approach:
+        1. Query Metasploit for compatible payloads (most reliable)
+        2. Query module metadata for platform/arch
+        3. Detect platform from payload names
+        4. Fall back to module path inference (last resort)
 
         Args:
             module_path: Full path to the exploit module
-            target_platform: Target platform hint
+            target_platform: Target platform hint (optional)
             preferred_type: Preferred connection type (bind/reverse)
 
         Returns:
             PayloadSelectionResult with selected payload and alternatives
         """
-        # Get compatible payloads from Metasploit
+        detected_platform = target_platform
+        detected_arch = ""
+
+        # Step 1: Get compatible payloads from Metasploit
         compatible = self.get_compatible_payloads(module_path)
 
         if compatible:
-            # Rank all compatible payloads
+            # Step 2: Detect platform from compatible payloads (dynamic)
+            if not detected_platform:
+                detected_platform, detected_arch = self.detect_platform_from_payloads(
+                    compatible
+                )
+
+            # Step 3: Also try to get module metadata for additional context
+            if self.msf_client:
+                metadata = self.get_module_metadata(module_path)
+                if metadata.platforms and not detected_platform:
+                    detected_platform = metadata.platforms[0]
+                if metadata.architectures and not detected_arch:
+                    detected_arch = metadata.architectures[0]
+
+            # Rank all compatible payloads with platform awareness
             ranked = [
-                (self.rank_payload(p, target_platform), p) for p in compatible
+                (self.rank_payload(p, detected_platform), p) for p in compatible
             ]
 
             # Boost preferred type
@@ -253,13 +454,114 @@ class PayloadManager:
 
             return PayloadSelectionResult(
                 selected_payload=best_payload,
-                compatible_payloads=all_payloads[:10],  # Top 10
-                selection_reason=f"Selected from {len(compatible)} compatible payloads via Metasploit query",
+                compatible_payloads=all_payloads[:10],
+                selection_reason=(
+                    f"Dynamically selected from {len(compatible)} compatible payloads "
+                    f"(platform: {detected_platform}, arch: {detected_arch})"
+                ),
                 fallback_payloads=all_payloads[1:5] if len(all_payloads) > 1 else [],
+                detected_platform=detected_platform,
+                detected_arch=detected_arch,
             )
 
-        # Fallback: Infer from module path
-        return self._infer_payload_from_module(module_path, target_platform, preferred_type)
+        # Step 4: No compatible payloads from Metasploit - try module metadata
+        if self.msf_client:
+            metadata = self.get_module_metadata(module_path)
+            if metadata.platforms:
+                detected_platform = metadata.platforms[0]
+                return self._build_payload_for_platform(
+                    detected_platform,
+                    metadata.architectures[0] if metadata.architectures else "",
+                    preferred_type,
+                    f"Inferred from module metadata (platform: {detected_platform})",
+                )
+
+        # Step 5: Last resort - infer from module path
+        return self._infer_payload_from_module(
+            module_path, detected_platform, preferred_type
+        )
+
+    def _build_payload_for_platform(
+        self,
+        platform: str,
+        arch: str,
+        preferred_type: str,
+        reason: str,
+    ) -> PayloadSelectionResult:
+        """
+        Build payload candidates for a known platform.
+
+        This is used when we have platform info from module metadata
+        but no compatible payloads list from Metasploit.
+        """
+        # Platform to payload mapping (bind preferred)
+        platform_payloads = {
+            "windows": [
+                "windows/x64/meterpreter/bind_tcp",
+                "windows/meterpreter/bind_tcp",
+                "windows/x64/shell_bind_tcp",
+                "windows/shell_bind_tcp",
+            ],
+            "linux": [
+                "linux/x64/meterpreter/bind_tcp",
+                "linux/x64/shell_bind_tcp",
+                "cmd/unix/bind_perl",
+                "cmd/unix/bind_netcat",
+            ],
+            "unix": [
+                "cmd/unix/bind_perl",
+                "cmd/unix/bind_netcat",
+                "cmd/unix/reverse_perl",
+                "cmd/unix/interact",
+            ],
+            "osx": [
+                "osx/x64/meterpreter/bind_tcp",
+                "osx/x64/shell_bind_tcp",
+                "cmd/unix/bind_perl",
+            ],
+            "java": [
+                "java/meterpreter/bind_tcp",
+                "java/shell/bind_tcp",
+                "java/meterpreter/reverse_tcp",
+            ],
+            "python": [
+                "python/meterpreter/bind_tcp",
+                "python/shell_bind_tcp",
+                "cmd/unix/bind_perl",
+            ],
+            "php": [
+                "php/meterpreter/bind_tcp",
+                "php/bind_perl",
+                "cmd/unix/bind_perl",
+            ],
+        }
+
+        # Get candidates for platform
+        candidates = platform_payloads.get(
+            platform.lower(),
+            ["cmd/unix/bind_perl", "cmd/unix/bind_netcat"],  # Default
+        )
+
+        # Apply arch preference
+        if arch and "64" in arch:
+            candidates = sorted(
+                candidates, key=lambda x: "x64" in x or "64" in x, reverse=True
+            )
+
+        # Apply connection type preference
+        if preferred_type == "reverse":
+            candidates = sorted(
+                candidates, key=lambda x: "reverse" in x.lower(), reverse=True
+            )
+
+        return PayloadSelectionResult(
+            selected_payload=candidates[0] if candidates else "cmd/unix/bind_perl",
+            compatible_payloads=candidates,
+            selection_reason=reason,
+            fallback_payloads=candidates[1:5] if len(candidates) > 1 else [],
+            detected_platform=platform,
+            detected_arch=arch,
+        )
 
     def _infer_payload_from_module(
         self,
@@ -270,152 +572,48 @@ class PayloadManager:
         """
         Infer best payload from module path when Metasploit query fails.
 
-        This is a fallback strategy that uses module path patterns to
-        determine likely compatible payloads.
+        This is the last resort fallback that parses module paths.
+        The platform detection is kept minimal and generic.
         """
         module_lower = module_path.lower()
 
-        # Determine target OS from module path
-        if "/unix/" in module_lower or "/bsd/" in module_lower:
-            os_type = "unix"
-        elif "/linux/" in module_lower:
-            os_type = "linux"
-        elif "/windows/" in module_lower:
-            os_type = "windows"
-        elif "/multi/" in module_lower:
-            os_type = "multi"
-        else:
-            os_type = "unknown"
+        # Detect platform from module path (minimal, generic patterns)
+        platform = target_platform
+        arch = ""
 
-        # Determine service type from module path
-        service_type = self._detect_service_from_module(module_lower)
+        if not platform:
+            # Simple platform detection from common path patterns
+            if "/windows/" in module_lower:
+                platform = "windows"
+                arch = "x64" if "x64" in module_lower else "x86"
+            elif "/linux/" in module_lower:
+                platform = "linux"
+                arch = "x64" if "x64" in module_lower else ""
+            elif "/unix/" in module_lower or "/bsd/" in module_lower:
+                platform = "unix"
+            elif "/osx/" in module_lower or "/apple" in module_lower:
+                platform = "osx"
+            elif "/java/" in module_lower:
+                platform = "java"
+            elif "/php/" in module_lower:
+                platform = "php"
+            elif "/python/" in module_lower:
+                platform = "python"
+            elif "/multi/" in module_lower:
+                # Multi-platform - default to unix-compatible
+                platform = "unix"
+            else:
+                platform = "unix"  # Safe default
 
-        # Build payload candidates based on OS and service
-        candidates = self._build_payload_candidates(os_type, service_type, preferred_type)
-
-        if candidates:
-            return PayloadSelectionResult(
-                selected_payload=candidates[0],
-                compatible_payloads=candidates,
-                selection_reason=f"Inferred from module path (OS: {os_type}, Service: {service_type})",
-                fallback_payloads=candidates[1:] if len(candidates) > 1 else [],
-            )
-
-        # Ultimate fallback
-        ultimate_fallback = "cmd/unix/bind_perl"
-        return PayloadSelectionResult(
-            selected_payload=ultimate_fallback,
-            compatible_payloads=[ultimate_fallback],
-            selection_reason="Using universal fallback payload",
-            fallback_payloads=[
-                "cmd/unix/bind_netcat",
-                "cmd/unix/interact",
-                "cmd/unix/reverse_perl",
-            ],
+        # Use the platform-based builder
+        return self._build_payload_for_platform(
+            platform,
+            arch,
+            preferred_type,
+            f"Inferred from module path (platform: {platform})",
         )
 
-    def _detect_service_from_module(self, module_lower: str) -> str:
-        """Detect service type from module path."""
-        service_patterns = {
-            "irc": ["irc", "unreal"],
-            "ftp": ["ftp", "vsftpd", "proftpd"],
-            "ssh": ["ssh", "sshexec"],
-            "smb": ["smb", "samba", "cifs"],
-            "http": ["http", "apache", "tomcat", "struts", "jboss"],
-            "postgres": ["postgres", "postgresql"],
-            "mysql": ["mysql"],
-            "java": ["java", "rmi", "jmx"],
-            "php": ["php"],
-            "distcc": ["distcc"],
-            "vnc": ["vnc"],
-        }
 
-        for service, patterns in service_patterns.items():
-            if any(p in module_lower for p in patterns):
-                return service
-
-        return "generic"
-
-    def _build_payload_candidates(
-        self,
-        os_type: str,
-        service_type: str,
-        preferred_type: str,
-    ) -> List[str]:
-        """Build list of payload candidates based on OS and service."""
-        candidates = []
-
-        # OS-specific payloads (prioritize these first for correct platform)
-        os_payloads = {
-            "unix": [
-                "cmd/unix/bind_perl",
-                "cmd/unix/bind_netcat",
-                "cmd/unix/reverse_perl",
-                "cmd/unix/interact",
-            ],
-            "linux": [
-                "cmd/unix/bind_perl",
-                "linux/x64/shell_bind_tcp",
-                "linux/x64/meterpreter/bind_tcp",
-                "cmd/unix/reverse_perl",
-            ],
-            "windows": [
-                "windows/x64/meterpreter/bind_tcp",
-                "windows/x64/shell_bind_tcp",
-                "windows/meterpreter/bind_tcp",
-                "windows/shell_bind_tcp",
-            ],
-            "multi": [
-                "cmd/unix/bind_perl",
-                "java/meterpreter/bind_tcp",
-                "python/meterpreter/bind_tcp",
-                "php/bind_perl",
-            ],
-        }
-
-        # Add OS-specific payloads FIRST (highest priority for platform match)
-        if os_type in os_payloads:
-            candidates.extend(os_payloads[os_type])
-
-        # Service-specific payloads (with OS awareness)
-        service_payloads_unix = {
-            "irc": ["cmd/unix/bind_perl", "cmd/unix/reverse_perl"],
-            "ftp": ["cmd/unix/interact", "cmd/unix/bind_perl"],
-            "ssh": ["cmd/unix/bind_perl", "cmd/unix/reverse_bash"],
-            "smb": ["cmd/unix/bind_netcat", "cmd/unix/bind_perl"],
-            "http": ["cmd/unix/bind_perl", "java/meterpreter/bind_tcp"],
-            "postgres": ["cmd/unix/bind_perl", "cmd/unix/reverse_perl"],
-            "mysql": ["cmd/unix/bind_perl"],
-            "java": ["java/meterpreter/bind_tcp", "java/shell/bind_tcp"],
-            "php": ["php/bind_perl", "php/meterpreter/bind_tcp"],
-            "distcc": ["cmd/unix/bind_perl"],
-            "vnc": ["cmd/unix/bind_perl"],
-        }
-
-        service_payloads_windows = {
-            "smb": ["windows/x64/meterpreter/bind_tcp", "windows/meterpreter/bind_tcp"],
-            "http": ["windows/x64/meterpreter/bind_tcp", "windows/meterpreter/bind_tcp"],
-            "rdp": ["windows/x64/meterpreter/bind_tcp"],
-            "mssql": ["windows/meterpreter/bind_tcp"],
-        }
-
-        # Add service-specific payloads based on OS
-        if os_type == "windows" and service_type in service_payloads_windows:
-            for p in service_payloads_windows[service_type]:
-                if p not in candidates:
-                    candidates.append(p)
-        elif service_type in service_payloads_unix:
-            for p in service_payloads_unix[service_type]:
-                if p not in candidates:
-                    candidates.append(p)
-
-        # Reorder based on preferred type
-        if preferred_type == "reverse":
-            candidates.sort(key=lambda x: "reverse" in x.lower(), reverse=True)
-        else:  # Default to bind
-            candidates.sort(key=lambda x: "bind" in x.lower(), reverse=True)
-
-        return candidates
 
     def validate_payload(self, module_path: str, payload_path: str) -> Tuple[bool, str]:
         """
