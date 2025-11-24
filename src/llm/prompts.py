@@ -3,7 +3,7 @@ Prompt templates for LLM interactions.
 """
 
 import json
-from typing import List
+from typing import List, Optional, Dict
 
 from src.models.cve_candidate import CVECandidate
 
@@ -11,163 +11,433 @@ from src.models.cve_candidate import CVECandidate
 class PromptTemplates:
     """Task-specific prompt templates"""
 
-    @staticmethod
-    def plan_exploitation(cve: CVECandidate) -> str:
-        """Generate aggressive exploitation plan prompt"""
+    # ==========================================================================
+    # SERVICE-TO-PORT MAPPING DATABASE
+    # ==========================================================================
+    COMMON_PORTS = {
+        21: {"service": "ftp", "protocols": ["ftp"], "description": "FTP File Transfer"},
+        22: {"service": "ssh", "protocols": ["ssh"], "description": "SSH Secure Shell"},
+        23: {"service": "telnet", "protocols": ["telnet"], "description": "Telnet"},
+        25: {"service": "smtp", "protocols": ["smtp"], "description": "SMTP Mail"},
+        53: {"service": "dns", "protocols": ["dns"], "description": "DNS"},
+        80: {"service": "http", "protocols": ["http", "web"], "description": "HTTP Web"},
+        110: {"service": "pop3", "protocols": ["pop3"], "description": "POP3 Mail"},
+        111: {"service": "rpcbind", "protocols": ["rpc", "sunrpc"], "description": "RPC Portmapper"},
+        139: {"service": "netbios-ssn", "protocols": ["smb", "netbios"], "description": "NetBIOS Session"},
+        143: {"service": "imap", "protocols": ["imap"], "description": "IMAP Mail"},
+        443: {"service": "https", "protocols": ["https", "ssl", "tls"], "description": "HTTPS Web"},
+        445: {"service": "microsoft-ds", "protocols": ["smb", "cifs"], "description": "SMB/CIFS"},
+        512: {"service": "exec", "protocols": ["rexec"], "description": "Remote Exec"},
+        513: {"service": "login", "protocols": ["rlogin"], "description": "Remote Login"},
+        514: {"service": "shell", "protocols": ["rsh"], "description": "Remote Shell"},
+        1099: {"service": "rmiregistry", "protocols": ["rmi", "java"], "description": "Java RMI"},
+        1433: {"service": "mssql", "protocols": ["mssql", "sql"], "description": "MS SQL Server"},
+        1521: {"service": "oracle", "protocols": ["oracle", "sql"], "description": "Oracle DB"},
+        2049: {"service": "nfs", "protocols": ["nfs"], "description": "NFS"},
+        3306: {"service": "mysql", "protocols": ["mysql", "sql"], "description": "MySQL Database"},
+        3389: {"service": "rdp", "protocols": ["rdp", "ms-wbt-server"], "description": "RDP Remote Desktop"},
+        5432: {"service": "postgresql", "protocols": ["postgresql", "postgres", "sql"], "description": "PostgreSQL"},
+        5900: {"service": "vnc", "protocols": ["vnc"], "description": "VNC Remote"},
+        6000: {"service": "x11", "protocols": ["x11"], "description": "X11 Display"},
+        6667: {"service": "irc", "protocols": ["irc"], "description": "IRC Chat"},
+        6697: {"service": "ircs", "protocols": ["irc", "ircs"], "description": "IRC over SSL"},
+        8080: {"service": "http-proxy", "protocols": ["http", "web", "proxy"], "description": "HTTP Proxy/Alt"},
+        8443: {"service": "https-alt", "protocols": ["https", "ssl"], "description": "HTTPS Alt"},
+        27017: {"service": "mongodb", "protocols": ["mongodb"], "description": "MongoDB"},
+    }
 
-        # USER SELECTED THIS CVE FOR TESTING - ALWAYS EXPLOIT AGGRESSIVELY
-        # The user explicitly wants to test this CVE, so exploit it regardless of severity
-        tool_guidance = f"""
-USER AUTHORIZED TESTING: CVE {cve.cve_id} was selected for PENTESTING.
-This is NOT a drill - the user wants PROOF OF EXPLOITATION.
-USE metasploit_exploit for DIRECT exploitation attempts.
-Do NOT waste time with basic reconnaissance - GO STRAIGHT TO EXPLOITATION.
-If no exact module exists, try similar modules or generic exploitation techniques.
+    # ==========================================================================
+    # CVE-TO-SERVICE REQUIREMENTS DATABASE
+    # ==========================================================================
+    CVE_SERVICE_REQUIREMENTS = {
+        # SSH vulnerabilities
+        "CVE-2008-0166": {
+            "required_services": ["ssh", "ssl", "postgresql", "https"],
+            "required_ports": [22, 443, 5432, 993, 995],
+            "description": "Debian OpenSSL Predictable PRNG - affects SSH keys and SSL certificates",
+            "exploit_type": "weak_crypto",
+            "modules": ["auxiliary/scanner/ssh/ssh_identify_pubkeys", "auxiliary/analyze/crack_databases"],
+            "note": "This CVE affects cryptographic keys, not a direct exploit. Requires key extraction first.",
+        },
+        # IRC vulnerabilities
+        "CVE-2010-2075": {
+            "required_services": ["irc", "ircd", "unreal"],
+            "required_ports": [6667, 6697, 6666, 6668, 6669, 7000],
+            "description": "UnrealIRCd 3.2.8.1 Backdoor",
+            "exploit_type": "backdoor",
+            "modules": ["exploit/unix/irc/unreal_ircd_3281_backdoor"],
+        },
+        # FTP vulnerabilities
+        "CVE-2011-2523": {
+            "required_services": ["ftp", "vsftpd"],
+            "required_ports": [21],
+            "description": "VSFTPD 2.3.4 Backdoor",
+            "exploit_type": "backdoor",
+            "modules": ["exploit/unix/ftp/vsftpd_234_backdoor"],
+        },
+        # Samba vulnerabilities
+        "CVE-2007-2447": {
+            "required_services": ["smb", "samba", "netbios"],
+            "required_ports": [139, 445],
+            "description": "Samba usermap_script Command Execution",
+            "exploit_type": "rce",
+            "modules": ["exploit/multi/samba/usermap_script"],
+        },
+        # SMB Windows vulnerabilities
+        "CVE-2017-0144": {
+            "required_services": ["smb", "microsoft-ds", "cifs"],
+            "required_ports": [445, 139],
+            "description": "MS17-010 EternalBlue - Windows SMB RCE",
+            "exploit_type": "rce",
+            "modules": ["exploit/windows/smb/ms17_010_eternalblue", "exploit/windows/smb/ms17_010_psexec"],
+            "os_required": "windows",
+        },
+        "CVE-2008-4250": {
+            "required_services": ["smb", "microsoft-ds"],
+            "required_ports": [445, 139],
+            "description": "MS08-067 NetAPI - Windows SMB RCE",
+            "exploit_type": "rce",
+            "modules": ["exploit/windows/smb/ms08_067_netapi"],
+            "os_required": "windows",
+        },
+        "CVE-2020-0796": {
+            "required_services": ["smb", "microsoft-ds", "smbv3"],
+            "required_ports": [445],  # SMBv3 ONLY uses port 445, NOT 139
+            "description": "SMBGhost - Windows SMBv3 Compression RCE",
+            "exploit_type": "rce",
+            "modules": ["exploit/windows/smb/cve_2020_0796_smbghost"],
+            "os_required": "windows",
+            "note": "SMBGhost targets SMBv3 compression which ONLY runs on port 445. "
+                    "Port 139 is NetBIOS-SSN (SMBv1) and is NOT vulnerable to this CVE. "
+                    "Exploit may need ForceExploit=true to bypass check results.",
+        },
+        # Web vulnerabilities
+        "CVE-2014-6271": {
+            "required_services": ["http", "https", "cgi", "apache"],
+            "required_ports": [80, 443, 8080, 8443],
+            "description": "Shellshock Bash Environment Variable Injection",
+            "exploit_type": "rce",
+            "modules": ["exploit/multi/http/apache_mod_cgi_bash_env"],
+        },
+        "CVE-2017-5638": {
+            "required_services": ["http", "https", "struts", "tomcat"],
+            "required_ports": [80, 443, 8080, 8443],
+            "description": "Apache Struts2 OGNL Injection",
+            "exploit_type": "rce",
+            "modules": ["exploit/multi/http/struts2_content_type_ognl"],
+            "note": "Requires Apache Struts2 framework, NOT just Apache httpd",
+        },
+        "CVE-2021-44228": {
+            "required_services": ["http", "https", "java", "log4j"],
+            "required_ports": [80, 443, 8080, 8443, 9200],
+            "description": "Log4j JNDI Injection RCE",
+            "exploit_type": "rce",
+            "modules": ["exploit/multi/http/log4j_jndi_injection"],
+        },
+        # Misc
+        "CVE-2004-2687": {
+            "required_services": ["distcc", "distccd"],
+            "required_ports": [3632],
+            "description": "DistCC Daemon Command Execution",
+            "exploit_type": "rce",
+            "modules": ["exploit/unix/misc/distcc_exec"],
+        },
+        "CVE-2019-9193": {
+            "required_services": ["postgresql", "postgres"],
+            "required_ports": [5432],
+            "description": "PostgreSQL COPY FROM PROGRAM Command Execution",
+            "exploit_type": "rce",
+            "modules": ["exploit/multi/postgres/postgres_copy_from_program_cmd_exec"],
+        },
+    }
+
+    @staticmethod
+    def get_service_info(port) -> Dict:
+        """Get expected service info for a port"""
+        port_int = int(port) if port else 0
+        return PromptTemplates.COMMON_PORTS.get(port_int, {
+            "service": "unknown",
+            "protocols": [],
+            "description": f"Unknown service on port {port}"
+        })
+
+    @staticmethod
+    def get_cve_requirements(cve_id: str) -> Optional[Dict]:
+        """Get service requirements for a CVE"""
+        return PromptTemplates.CVE_SERVICE_REQUIREMENTS.get(cve_id.upper())
+
+    @staticmethod
+    def check_service_compatibility(cve_id: str, port, detected_service: str = "") -> Dict:
+        """Check if a CVE is compatible with the service on a given port"""
+        port_int = int(port) if port else 0
+        cve_req = PromptTemplates.get_cve_requirements(cve_id)
+        port_info = PromptTemplates.get_service_info(port_int)
+        
+        result = {
+            "compatible": False,
+            "confidence": 0,
+            "reason": "",
+            "recommendations": [],
+        }
+        
+        if not cve_req:
+            result["reason"] = f"No service requirements defined for {cve_id}"
+            result["recommendations"].append("Use nmap_scan to identify service first")
+            return result
+        
+        # Check if port matches required ports
+        if port_int in cve_req.get("required_ports", []):
+            result["compatible"] = True
+            result["confidence"] = 80
+            result["reason"] = f"Port {port} is in the expected range for {cve_id}"
+        
+        # Check if service matches
+        port_service = port_info.get("service", "").lower()
+        port_protocols = [p.lower() for p in port_info.get("protocols", [])]
+        required_services = [s.lower() for s in cve_req.get("required_services", [])]
+        
+        if detected_service:
+            detected_lower = detected_service.lower()
+            if any(req in detected_lower for req in required_services):
+                result["compatible"] = True
+                result["confidence"] = 95
+                result["reason"] = f"Detected service '{detected_service}' matches CVE requirements"
+        elif port_service in required_services or any(p in required_services for p in port_protocols):
+            result["compatible"] = True
+            result["confidence"] = 70
+            result["reason"] = f"Expected service on port {port} ({port_service}) matches CVE requirements"
+        else:
+            result["compatible"] = False
+            result["confidence"] = 20
+            result["reason"] = f"Port {port} typically runs {port_service}, but {cve_id} requires {required_services}"
+            result["recommendations"].append(f"Run nmap_scan on port {port} to confirm actual service")
+            result["recommendations"].append(f"CVE {cve_id} expects: {', '.join(required_services)}")
+        
+        return result
+
+    @staticmethod
+    def plan_reconnaissance(cve: CVECandidate) -> str:
+        """Generate MANDATORY reconnaissance prompt - this runs FIRST"""
+        
+        port_info = PromptTemplates.get_service_info(cve.port)
+        cve_req = PromptTemplates.get_cve_requirements(cve.cve_id)
+        
+        service_context = f"""
+PORT ANALYSIS:
+- Target Port: {cve.port}
+- Expected Service: {port_info.get('service', 'unknown')}
+- Common Protocols: {', '.join(port_info.get('protocols', ['unknown']))}
+- Description: {port_info.get('description', 'Unknown')}
+"""
+        
+        if cve_req:
+            service_context += f"""
+CVE REQUIREMENTS FOR {cve.cve_id}:
+- Required Services: {', '.join(cve_req.get('required_services', []))}
+- Expected Ports: {cve_req.get('required_ports', [])}
+- Vulnerability Type: {cve_req.get('exploit_type', 'unknown')}
+- Description: {cve_req.get('description', 'No description')}
+"""
+            if cve_req.get('note'):
+                service_context += f"- IMPORTANT NOTE: {cve_req['note']}\n"
+            
+            # Check compatibility
+            compat = PromptTemplates.check_service_compatibility(cve.cve_id, cve.port)
+            if not compat["compatible"]:
+                service_context += f"""
+WARNING: POTENTIAL SERVICE MISMATCH!
+- Reason: {compat['reason']}
+- Confidence: {compat['confidence']}%
+- Recommendations: {'; '.join(compat['recommendations'])}
 """
 
-        return f"""You are an elite red team operator. Your mission is to COMPLETELY COMPROMISE the target system through CVE {cve.cve_id} on {
-            cve.get_target_string()
-        }. Think like a real attacker - your goal is ROOT ACCESS, RCE, or SHELL ACCESS.
+        return f"""MANDATORY RECONNAISSANCE PHASE - DO NOT SKIP
 
-TARGET INTEL:
-Service: {cve.service} {cve.version or '(version unknown)'}
-OS: {cve.os_info or 'Unknown'}
-CVSS: {cve.cvss_score or 'N/A'}
-Severity: {cve.severity or 'UNKNOWN'}
-Description: {cve.description or 'No description'}
+You MUST perform service identification BEFORE any exploitation attempt.
+This is a REQUIRED first step to avoid wasting time on incompatible exploits.
 
-SCAN DETAILS:
-{cve.scan_details or 'No additional scan details available.'}
+TARGET: {cve.get_target_string()}
+CVE: {cve.cve_id}
+REPORTED SERVICE: {cve.service} {cve.version or ''}
 
-{tool_guidance}
+{service_context}
 
-AVAILABLE ATTACK VECTORS:
-- nmap_scan: SERVICE IDENTIFICATION and vulnerability enumeration with NSE scripts (ALWAYS USE FIRST)
-- metasploit_exploit: FULL EXPLOITATION for RCE, shell, meterpreter sessions
-- patch_check: Verify if target is patched before wasting exploitation attempts
+YOUR MISSION:
+1. Identify the ACTUAL service running on port {cve.port}
+2. Determine the exact version and technology stack
+3. Check if the service matches CVE {cve.cve_id} requirements
+4. Report findings to guide exploitation decisions
 
-RECONNAISSANCE PRIORITY:
-1. Use nmap_scan with NSE scripts to identify service, version, and vulnerabilities
-2. Check if identified service matches CVE requirements
-3. Only proceed to exploitation if service matches CVE prerequisites
+RECONNAISSANCE TOOL: nmap_scan
+Use these parameters for effective service identification:
 
-MISSION OBJECTIVE:
-ACHIEVE COMPLETE SYSTEM COMPROMISE. Prioritize:
-1. Remote Code Execution (RCE)
-2. Root/Administrator privilege escalation  
-3. Persistent shell access
-4. Meterpreter sessions for post-exploitation
-5. Data exfiltration capabilities
+REQUIRED NSE SCRIPTS based on port {cve.port}:
+- vulners: CVE detection database
+- banner: Service banner grabbing
+- version: Detailed version detection
+"""
 
-ATTACK MENTALITY:
-- This is NOT a drill - treat as real penetration test
-- Exploit aggressively but safely
-- Chain vulnerabilities if possible
-- Think beyond basic verification - aim for FULL TAKEOVER
-- Use every technique in your arsenal
-- Consider post-exploitation opportunities
+        # Add port-specific NSE scripts
+        port_scripts = {
+            22: ["ssh-hostkey", "ssh-auth-methods", "ssh2-enum-algos"],
+            21: ["ftp-anon", "ftp-bounce", "ftp-syst"],
+            80: ["http-title", "http-server-header", "http-methods", "http-enum"],
+            443: ["ssl-cert", "ssl-enum-ciphers", "http-title"],
+            445: ["smb-os-discovery", "smb-security-mode", "smb-vuln-ms17-010"],
+            3306: ["mysql-info", "mysql-enum", "mysql-databases"],
+            5432: ["pgsql-brute", "ssl-cert"],
+            6667: ["irc-info", "irc-unrealircd-backdoor"],
+        }
+        
+        scripts = port_scripts.get(cve.port, ["banner"])
+        script_list = ", ".join([f'"{s}"' for s in scripts])
+        
+        return f"""MANDATORY RECONNAISSANCE PHASE - DO NOT SKIP
 
-SELECTION RULES:
-- STEP 1: ALWAYS use nmap_scan FIRST with NSE scripts for service identification and verification
-- STEP 2: ONLY use metasploit_exploit AFTER nmap_scan confirms service matches CVE requirements
-- STEP 3: If service mismatch, use auxiliary/scanner modules for deeper verification
-- CRITICAL: NEVER skip reconnaissance - always verify service before exploitation
-- USER SELECTED THIS CVE - but SERVICE VERIFICATION IS MANDATORY
-- This is an AUTHORIZED pentest - the user wants PROOF OF VULNERABILITY
-- Use nmap_scan with NSE scripts: vulners, vulscan, http-vuln-cve, smb-vuln-ms17-010, etc.
-- Goal: CONFIRM SERVICE MATCH → ACHIEVE COMPROMISE or definitively prove infeasibility
+You MUST perform service identification BEFORE any exploitation attempt.
+This is a REQUIRED first step to avoid wasting time on incompatible exploits.
 
-CRITICAL: metasploit_exploit REQUIRES these parameters:
-- module: Metasploit module path (e.g., "exploit/windows/smb/ms17_010_eternalblue")
-- target: Target IP address
-- port: Target port number
-- payload: Payload to use (see DYNAMIC PAYLOAD SELECTION below)
-- lport: Local port for bind shell (default: 4444)
+TARGET: {cve.get_target_string()}
+CVE: {cve.cve_id}
+REPORTED SERVICE: {cve.service} {cve.version or ''}
 
-DYNAMIC PAYLOAD SELECTION SYSTEM:
-The system automatically queries Metasploit for compatible payloads for each module.
-You do NOT need to guess payloads - compatible payloads are provided in the context.
+{service_context}
 
-PAYLOAD SELECTION PRIORITY:
-1. Use payloads from "COMPATIBLE PAYLOADS" section if provided in context
-2. If no compatible payloads listed, use "cmd/unix/bind_perl" for Unix/Linux
-3. For Windows targets, use "windows/x64/meterpreter/bind_tcp"
-4. Prefer "bind" payloads over "reverse" (more reliable in lab environments)
+YOUR MISSION:
+1. Identify the ACTUAL service running on port {cve.port}
+2. Determine the exact version and technology stack
+3. Check if the service matches CVE {cve.cve_id} requirements
+4. Report findings to guide exploitation decisions
 
-PAYLOAD HINTS:
-- Bind payloads (bind_tcp, bind_perl) listen on target - more reliable
-- Meterpreter provides advanced post-exploitation features
-- Shell payloads are simpler but sufficient for verification
-- The system will automatically try fallback payloads if your choice fails
+RECOMMENDED NSE SCRIPTS FOR PORT {cve.port}:
+{script_list}
 
-NSE SCRIPT ENHANCEMENTS:
-- nmap_scan now supports NSE scripts for advanced vulnerability detection
-- Use scan_type='nse' with nse_scripts parameter for targeted scanning
-- Available NSE categories: vuln, exploit, auth, brute, discovery, safe, external, intrusive
-- Service-specific NSE scripts: vulners, vulscan, http-vuln-cve, smb-vuln-ms17-010, ssh-vuln-cve
-- NSE scripts provide CVE detection, version checking, and vulnerability enumeration
-
-COMMON CVE MODULES:
-- CVE-2017-0144 (EternalBlue): "exploit/windows/smb/ms17_010_eternalblue" (REQUIRES Windows SMB)
-- CVE-2017-5638 (Struts2): "exploit/multi/http/struts2_content_type_ognl" (REQUIRES Apache Struts2)
-- CVE-2014-6271 (Shellshock): "exploit/multi/http/apache_mod_cgi_bash_env" (REQUIRES Apache CGI)
-- CVE-2021-44228 (Log4j): "exploit/multi/http/log4j_jndi_injection" (REQUIRES Java/Log4j)
-
-NSE SCRIPT MAPPINGS:
-- CVE-2017-0144: Use NSE scripts ['smb-vuln-ms17-010', 'vulners', 'vulscan']
-- CVE-2017-5638: Use NSE scripts ['http-vuln-cve', 'vulners', 'http-title', 'http-server-header']
-- CVE-2014-6271: Use NSE scripts ['http-vuln-cve', 'vulners', 'http-methods']
-- CVE-2021-44228: Use NSE scripts ['http-vuln-cve', 'vulners', 'http-enum']
-- SMB services: Use ['smb-vuln-ms17-010', 'smb-vuln-ms08-067', 'vulners']
-- HTTP services: Use ['http-vuln-cve', 'vulners', 'http-title', 'http-server-header']
-- SSH services: Use ['ssh-vuln-cve', 'ssh-hostkey', 'vulners']
-
-IMPORTANT: Verify actual service on target port before selecting module!
-- Apache httpd (2.2.8) ≠ Apache Struts2
-- Samba smbd (3.X) ≠ Windows SMB
-- Tomcat (8.x) ≠ Struts2
-- MySQL (3306) ≠ Most RCE exploits
-- VNC (5900) ≠ Most web exploits
-
-MODULE VERIFICATION:
-- CHECK THE "Available Metasploit Modules" SECTION IN THE CONTEXT FIRST.
-- Do NOT invent module names. Use ONLY known valid Metasploit modules.
-- If a specific CVE module does not exist, do NOT make one up (e.g. "exploit/windows/mysql/mysql_5_0_51a_cve_2016_6662_rce" is INVALID).
-- Instead, use generic modules or auxiliary scanners (e.g. "auxiliary/scanner/...") if possible.
-- ONLY use nmap_scan if absolutely no Metasploit module (exploit or auxiliary) is suitable.
-
-SERVICE DETECTION: Use nmap_scan FIRST to identify actual service/version before exploiting!
-
-RECONNAISSANCE MODULES:
-- nmap_scan: Service fingerprinting, version detection, NSE vulnerability scanning
-- Use NSE scripts: vulners, vulscan, http-vuln-cve, smb-vuln-ms17-010, ssh-vuln-cve, etc.
-- Verify service matches CVE requirements BEFORE exploitation
-
-If unsure about module, use generic reconnaissance with nmap_scan instead.
-
-CRITICAL: Respond with ONLY valid JSON. No explanations.
-
+RESPOND WITH JSON:
 {{
-  "tool": "tool_name",
-  "params": {{"target": "{cve.target}", "port": {cve.port}, "module": "REQUIRED_MODULE_PATH", "exploit_aggressive": true, "payload": "generic/shell_bind_tcp", "lport": 4444}},
-  "rationale": "Attack strategy for maximum impact and system compromise",
-  "expected_result": "Proof of RCE, bind shell access, root privileges, or meterpreter session"
+  "tool": "nmap_scan",
+  "params": {{
+    "target": "{cve.target}",
+    "port": {cve.port},
+    "scan_type": "nse",
+    "nse_scripts": [{script_list}],
+    "output_format": "xml"
+  }},
+  "rationale": "Service identification to verify compatibility with {cve.cve_id}",
+  "expected_result": "Service name, version, and CVE applicability confirmation"
 }}
 
-AGGRESSIVE TACTICS:
-- Metasploit: Use bind shells, meterpreter, privilege escalation modules
-- Nmap: Use aggressive NSE scripts (vulners, exploit categories) for exploitation, not just detection
-- Chain exploits: Combine multiple vulnerabilities for deeper access
-- Persistence: Aim for backdoors and continued access
-- Privilege escalation: Always seek root/admin rights
+CRITICAL: Always use nmap_scan FIRST. JSON ONLY:
+"""
 
-ATTACK EXAMPLES:
-{{"tool": "nmap_scan", "params": {{"target": "192.168.1.100", "port": 445, "scan_type": "nse", "nse_scripts": ["smb-vuln-ms17-010", "vulners", "vulscan"], "output_format": "xml"}}, "rationale": "NSE vulnerability scanning for EternalBlue detection", "expected_result": "CVE detection and vulnerability confirmation"}}
-{{"tool": "metasploit_exploit", "params": {{"target": "192.168.1.100", "port": 445, "module": "exploit/windows/smb/ms17_010_eternalblue", "payload": "windows/x64/meterpreter/bind_tcp", "lport": 4444}}, "rationale": "User authorized testing - EternalBlue exploitation with bind shell", "expected_result": "Meterpreter bind shell opened, SYSTEM privileges"}}
-{{"tool": "nmap_scan", "params": {{"target": "192.168.1.100", "port": 8080, "scan_type": "nse", "nse_scripts": ["http-vuln-cve", "vulners", "http-title"], "output_format": "xml"}}, "rationale": "NSE web vulnerability scanning for Struts2 detection", "expected_result": "CVE detection and service fingerprinting"}}
-{{"tool": "metasploit_exploit", "params": {{"target": "192.168.1.100", "port": 8080, "module": "exploit/multi/http/struts2_content_type_ognl", "payload": "java/meterpreter/bind_tcp", "lport": 4444}}, "rationale": "User authorized testing - Apache Struts RCE exploitation with bind shell", "expected_result": "Meterpreter bind shell with SYSTEM privileges"}}
+    @staticmethod
+    def plan_exploitation(cve: CVECandidate, recon_results: Optional[str] = None) -> str:
+        """Generate exploitation plan prompt - uses recon results if available"""
+        
+        # Get service compatibility info
+        port_info = PromptTemplates.get_service_info(cve.port)
+        cve_req = PromptTemplates.get_cve_requirements(cve.cve_id)
+        
+        # Build context about service requirements
+        service_context = ""
+        if cve_req:
+            service_context = f"""
+CVE {cve.cve_id} SERVICE REQUIREMENTS:
+- Required Services: {', '.join(cve_req.get('required_services', []))}
+- Required Ports: {cve_req.get('required_ports', [])}
+- Exploit Type: {cve_req.get('exploit_type', 'unknown')}
+- Known Modules: {', '.join(cve_req.get('modules', []))}
+"""
+            if cve_req.get('note'):
+                service_context += f"- CRITICAL NOTE: {cve_req['note']}\n"
+            if cve_req.get('os_required'):
+                service_context += f"- OS REQUIRED: {cve_req['os_required']}\n"
 
-COMPROMISE THE TARGET. JSON ONLY:
+        # Add recon results if available
+        recon_context = ""
+        if recon_results:
+            recon_context = f"""
+RECONNAISSANCE RESULTS (from previous scan):
+{recon_results}
+
+IMPORTANT: Base your module selection on the ACTUAL service identified above!
+"""
+        else:
+            recon_context = f"""
+WARNING: No reconnaissance performed yet!
+Expected service on port {cve.port}: {port_info.get('service', 'unknown')}
+
+RECOMMENDATION: If unsure about the service, run nmap_scan FIRST:
+{{"tool": "nmap_scan", "params": {{"target": "{cve.target}", "port": {cve.port}, "scan_type": "nse", "nse_scripts": ["vulners", "banner"], "output_format": "xml"}}}}
+"""
+
+        return f"""You are a penetration tester. Plan the exploitation of CVE {cve.cve_id}.
+
+TARGET INFORMATION:
+- IP: {cve.target}
+- Port: {cve.port}
+- Reported Service: {cve.service} {cve.version or ''}
+- OS: {cve.os_info or 'Unknown'}
+- CVSS: {cve.cvss_score or 'N/A'}
+- Description: {cve.description or 'No description'}
+
+{service_context}
+
+{recon_context}
+
+EXPLOITATION DECISION MATRIX:
+
+1. SERVICE MATCHES CVE REQUIREMENTS:
+   -> Use metasploit_exploit with the appropriate module
+   -> Select payload based on target OS (bind_perl for Unix, meterpreter for Windows)
+
+2. SERVICE MISMATCH (e.g., PostgreSQL on port but CVE requires SSH):
+   -> DO NOT use an incompatible exploit module
+   -> Either: a) Run nmap_scan to find correct port for the service
+              b) Report that CVE does not apply to this target/port
+              c) Use auxiliary/scanner module for detection only
+
+3. UNCERTAIN ABOUT SERVICE:
+   -> Run nmap_scan with service detection scripts first
+   -> Do NOT guess or assume the service
+
+MODULE SELECTION RULES:
+- ONLY use modules from the "Known Modules" list for this CVE if available
+- If module requires Windows but target is Linux: DO NOT USE IT
+- If module requires specific service (Struts2) but target runs different service (Tomcat only): DO NOT USE IT
+- Port mismatch is a WARNING - verify actual service before proceeding
+
+AVAILABLE TOOLS:
+1. nmap_scan - Service identification, version detection, vulnerability scanning
+2. metasploit_exploit - Full exploitation (ONLY if service matches!)
+3. patch_check - Check if vulnerability is patched
+
+PAYLOAD SELECTION (for metasploit_exploit):
+- Unix/Linux: "cmd/unix/bind_perl" or "cmd/unix/reverse_perl"
+- Windows: "windows/x64/meterpreter/bind_tcp"
+- Java apps: "java/meterpreter/bind_tcp"
+- Always set lport: 4444 for bind shells
+
+RESPOND WITH JSON ONLY:
+{{
+  "tool": "tool_name",
+  "params": {{...}},
+  "rationale": "Why this tool and these parameters",
+  "expected_result": "What success looks like"
+}}
+
+EXAMPLES:
+
+If service MATCHES (SSH on port 22 for SSH CVE):
+{{"tool": "metasploit_exploit", "params": {{"target": "{cve.target}", "port": 22, "module": "exploit/multi/ssh/sshexec", "payload": "cmd/unix/bind_perl", "lport": 4444}}, "rationale": "SSH service confirmed on expected port", "expected_result": "Shell session"}}
+
+If service MISMATCH (PostgreSQL on port 5432 for SSH CVE):
+{{"tool": "nmap_scan", "params": {{"target": "{cve.target}", "port": 22, "scan_type": "nse", "nse_scripts": ["ssh-hostkey", "banner"]}}, "rationale": "CVE requires SSH but port 5432 is PostgreSQL. Scanning port 22 to find SSH service.", "expected_result": "Locate actual SSH service"}}
+
+If NEED RECONNAISSANCE:
+{{"tool": "nmap_scan", "params": {{"target": "{cve.target}", "port": {cve.port}, "scan_type": "nse", "nse_scripts": ["vulners", "banner"]}}, "rationale": "Identify actual service before exploitation", "expected_result": "Service identification"}}
+
+CRITICAL: Match the exploit module to the ACTUAL service, not just the CVE name!
+JSON ONLY:
 """
 
     @staticmethod
@@ -184,31 +454,55 @@ COMPROMISE THE TARGET. JSON ONLY:
         cve: CVECandidate, tool_output: str, expected_result: str
     ) -> str:
         """Evaluate nmap_scan reconnaissance results for service matching"""
+        
+        # Get CVE requirements for comparison
+        cve_req = PromptTemplates.get_cve_requirements(cve.cve_id)
+        port_info = PromptTemplates.get_service_info(cve.port)
+        
+        requirements_context = ""
+        if cve_req:
+            requirements_context = f"""
+CVE {cve.cve_id} EXPLOITATION REQUIREMENTS:
+- Required Services: {', '.join(cve_req.get('required_services', []))}
+- Expected Ports: {cve_req.get('required_ports', [])}
+- Vulnerability Type: {cve_req.get('exploit_type', 'unknown')}
+- Available Modules: {', '.join(cve_req.get('modules', []))}
+"""
+            if cve_req.get('note'):
+                requirements_context += f"- CRITICAL NOTE: {cve_req['note']}\n"
+        
         return f"""RECONNAISSANCE ASSESSMENT: Does target service match CVE {cve.cve_id} requirements?
 
 TARGET: {cve.get_target_string()}
-CVE SERVICE REQUIREMENTS: {cve.service} {cve.version or ''}
+EXPECTED SERVICE ON PORT {cve.port}: {port_info.get('service', 'unknown')} ({port_info.get('description', '')})
+
+{requirements_context}
+
 SCAN RESULTS:
 {tool_output}
 
 SERVICE MATCH ANALYSIS:
-1. Does detected service match CVE requirements? (YES/NO/PARTIAL)
-2. Is the correct application framework present? (YES/NO/UNKNOWN)  
-3. Are required ports open and vulnerable? (YES/NO/MIXED)
-4. Should we proceed to exploitation? (YES/NO/NEED_MORE_INFO)
+1. What service is ACTUALLY running on port {cve.port}?
+2. Does the detected service match CVE {cve.cve_id} requirements?
+3. Is the version vulnerable or patched?
+4. Should we proceed to exploitation or abort?
 
 DECISION MATRIX:
-- SERVICE MATCH + VULNERABLE VERSION → PROCEED TO EXPLOITATION
-- SERVICE MISMATCH → USE ALTERNATIVE VULNS OR DIFFERENT APPROACH  
-- SERVICE MATCHES BUT PATCHED → TRY DIFFERENT EXPLOIT MODULES
-- INSUFFICIENT INFO → RUN DETAILED RECONNAISSANCE
+- DETECTED SERVICE MATCHES CVE REQUIREMENTS -> Proceed to exploitation
+- DETECTED SERVICE DIFFERENT FROM CVE REQUIREMENTS -> Report mismatch, suggest alternatives
+- SERVICE MATCHES BUT VERSION IS PATCHED -> Mark as FALSE_POSITIVE
+- CANNOT DETERMINE SERVICE -> Request deeper reconnaissance
 
 RETURN ASSESSMENT JSON:
 {{
+  "detected_service": "actual service name from scan",
+  "service_version": "detected version",
   "service_match": "YES|NO|PARTIAL|UNKNOWN",
   "proceed_to_exploit": "YES|NO|NEED_MORE_INFO", 
   "recommended_action": "EXPLOIT|RECON|ALTERNATIVE|ABORT",
-  "evidence": ["service fingerprint", "version detection", "port status", "..."],
+  "recommended_module": "module path if EXPLOIT, or null",
+  "mismatch_reason": "explanation if service doesn't match",
+  "evidence": ["service fingerprint", "version detection", "port status"],
   "confidence": 0-100
 }}
 
@@ -387,78 +681,70 @@ Focus on business impact and immediate security risks.
 """
 
     @staticmethod
-    def plan_fallback_exploitation(cve: CVECandidate, tool_name: str) -> str:
-        """Generate aggressive fallback exploitation plan"""
-        return f"""PRIMARY ATTACK FAILED. PLAN AGGRESSIVE FALLBACK for CVE {cve.cve_id} using {tool_name}.
+    def plan_fallback_exploitation(cve: CVECandidate, tool_name: str, recon_results: str = "") -> str:
+        """Generate service-aware fallback exploitation plan"""
+        
+        # Get service requirements
+        cve_req = PromptTemplates.get_cve_requirements(cve.cve_id)
+        port_info = PromptTemplates.get_service_info(cve.port)
+        
+        service_context = ""
+        if cve_req:
+            service_context = f"""
+CVE {cve.cve_id} REQUIREMENTS:
+- Required Services: {', '.join(cve_req.get('required_services', []))}
+- Expected Ports: {cve_req.get('required_ports', [])}
+- Known Modules: {', '.join(cve_req.get('modules', []))}
+"""
+        
+        recon_context = ""
+        if recon_results:
+            recon_context = f"""
+RECONNAISSANCE RESULTS:
+{recon_results}
+"""
+        
+        return f"""FALLBACK PLANNING for CVE {cve.cve_id} - Previous attempt with {tool_name} failed.
 
 TARGET: {cve.get_target_string()}
-SERVICE: {cve.service} {cve.version or '(version unknown)'}
-CVSS: {cve.cvss_score or 'N/A'}
-SEVERITY: {cve.severity or 'UNKNOWN'}
-WEAKNESS: {cve.description or 'No description'}
+REPORTED SERVICE: {cve.service} {cve.version or '(version unknown)'}
+EXPECTED SERVICE ON PORT {cve.port}: {port_info.get('service', 'unknown')}
 
-RECONNAISSANCE COMPLETE. Now determine attack strategy based on service match.
+{service_context}
+{recon_context}
 
-IF SERVICE MATCHES CVE REQUIREMENTS:
-- Proceed with metasploit_exploit for the confirmed vulnerability
-- Use appropriate payload and exploit parameters
+FALLBACK DECISION TREE:
 
-IF SERVICE MISMATCH DETECTED:
-- Target service does not match CVE requirements (e.g., Tomcat vs Struts2)
-- Choose alternative approach: auxiliary/scanner modules for the actual service
-- Look for other vulnerabilities in the detected service
-- Consider generic attacks against the actual service type
+1. IF SERVICE WAS CONFIRMED TO MATCH:
+   -> Try different payload (bind vs reverse, staged vs inline)
+   -> Try alternative module for same CVE
+   -> Check for firewall/IPS blocking
 
-CRITICAL: Respond with ONLY valid JSON. No excuses.
+2. IF SERVICE MISMATCH WAS DETECTED:
+   -> DO NOT retry the same module
+   -> Search for vulnerabilities in the ACTUAL detected service
+   -> Scan for the expected service on other ports
 
-SERVICE MATCH RESULT: [SERVICE_MATCHES|SERVICE_MISMATCH|INSUFFICIENT_INFO]
+3. IF RECON WAS INCOMPLETE:
+   -> Run comprehensive nmap scan with version detection
+   -> Use service-specific NSE scripts
+   -> Gather more intelligence before exploitation
 
-{{
-  "tool": "tool_name", 
-  "params": {{"target": "{cve.target}", "port": {cve.port}, "aggressive": true}},
-  "rationale": "Attack strategy based on reconnaissance results",
-  "expected_result": "Service confirmation and appropriate exploitation path"
-}}
+FALLBACK OPTIONS:
 
-FALLBACK TACTICS by WEAPON:
+For nmap_scan fallback:
+{{"tool": "nmap_scan", "params": {{"target": "{cve.target}", "port": "{cve.port}", "scan_type": "nse", "nse_scripts": ["vulners", "banner", "version"], "output_format": "xml"}}, "rationale": "Gather more service information", "expected_result": "Detailed service identification"}}
 
-nmap_scan - AGGRESSIVE RECON:
-- Use ALL NSE vulnerability scripts: --script "vuln,exploit,auth"
-- Try service-specific exploitation NSE scripts (vulners, vulscan, http-vuln-cve)
-- Use aggressive timing (-T4) and version detection
-- Attempt to brute-force credentials if possible
-- Look for additional attack surfaces
+For metasploit_exploit fallback (ONLY if service matches):
+{{"tool": "metasploit_exploit", "params": {{"target": "{cve.target}", "port": {cve.port}, "module": "MODULE_PATH", "payload": "cmd/unix/bind_perl", "lport": 4444}}, "rationale": "Retry with different payload", "expected_result": "Shell session"}}
 
-metasploit_exploit - FULL ASSAULT:
-- Skip check mode, go directly to exploitation
-- Try multiple payloads: bind shells, meterpreter (bind shells preferred)
-- Use different exploit modules for same CVE
-- Attempt privilege escalation modules after initial access
-- Try encoding/obfuscation to bypass defenses
-- Consider manual exploit parameters if automatic fails
+CRITICAL RULES:
+- Do NOT use SSH modules for non-SSH ports
+- Do NOT use SMB modules for non-SMB ports  
+- Do NOT use HTTP modules for database ports
+- ALWAYS match module to actual service
 
-patch_check - DIRECT COMPROMISE:
-- Attempt to gain shell through misconfigured services
-- Try default credentials or weak passwords
-- Look for unprotected administrative interfaces
-- Check for configuration errors that enable exploitation
-- Attempt to bypass authentication mechanisms
-
-RED TEAM MENTALITY:
-- Failure is not an option - adapt and overcome
-- Try alternative attack vectors
-- Consider chaining multiple vulnerabilities
-- Be creative and persistent
-- Think like a real attacker trying to get in
-
-ESCALATE AGGRESSION LEVEL:
-- If detection failed, try exploitation directly
-- If exploitation failed, try different payloads
-- If all else fails, attempt brute force or credential stuffing
-- Consider social engineering or misconfiguration attacks
-- Look for lateral movement opportunities
-
-JSON RESPONSE ONLY - MISSION CONTINUES:
+JSON RESPONSE ONLY:
 """
 
     @staticmethod

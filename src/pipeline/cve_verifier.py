@@ -126,6 +126,19 @@ class CVEVerifier:
                 evaluation["pentest_failed_reasons"] = pattern_result.get(
                     "pentest_failed_reasons", []
                 )
+                
+                # EVIDENCE SANITIZATION: Remove contradictory evidence from LLM hallucinations
+                # This prevents claims of "Meterpreter session established" when no session exists
+                session_count = 0
+                if tool_result.metadata:
+                    session_count = tool_result.metadata.get("sessions_established", 0)
+                
+                evaluation["evidence"] = self._sanitize_evidence(
+                    evaluation.get("evidence", []),
+                    tool_result,
+                    evaluation.get("verdict", "INCONCLUSIVE"),
+                    session_count,
+                )
 
             # CRITICAL SAFEGUARD: Detection-only tools cannot claim exploitation success
             # nmap_scan is a detection tool - it can CONFIRM but never EXPLOIT
@@ -277,6 +290,106 @@ class CVEVerifier:
                     "module_options": tool_result.metadata.get("module_options", []),
                 }
 
+            # Add escalation Metasploit details if available (from escalation after nmap)
+            if evaluation.get("escalation_metasploit_details"):
+                result["metasploit_details"] = evaluation["escalation_metasploit_details"]
+
+            # Build comprehensive exploitation_details section
+            pentest_attempted = evaluation.get("pentest_attempted", False)
+            pentest_failed = (
+                pentest_attempted
+                and evaluation["verdict"] not in ["EXPLOITED", "COMPROMISED"]
+            )
+
+            # Determine exploitation status and impact
+            if evaluation["verdict"] in ["EXPLOITED", "COMPROMISED"]:
+                exploit_status = "Exploitation Successful"
+                impact = "Full system compromise achieved"
+                evidence_type = "Active exploitation with shell/session obtained"
+            elif pentest_attempted and pentest_failed:
+                exploit_status = "Vulnerability Confirmed - Exploit Failed"
+                impact = "Vulnerability exists but exploit attempt failed"
+                evidence_type = "Vulnerability detected, exploit attempted but failed"
+            elif evaluation["verdict"] == "CONFIRMED":
+                exploit_status = "Vulnerability Confirmed - Not Exploited"
+                impact = "Vulnerability exists, exploitation not attempted or not possible"
+                evidence_type = "Vulnerability detected via scanning"
+            else:
+                exploit_status = evaluation["verdict"]
+                impact = "Status unclear or false positive"
+                evidence_type = "Detection only"
+
+            # Build detailed failure reasons
+            failure_reasons = evaluation.get("pentest_failed_reasons", [])
+            if pentest_failed and not failure_reasons:
+                failure_reasons = ["Exploitation attempted but no specific failure reason captured"]
+
+            result["exploitation_details"] = {
+                "status": exploit_status,
+                "impact": impact,
+                "evidence_type": evidence_type,
+                "pentest_attempted": pentest_attempted,
+                "pentest_result": (
+                    "Exploit successful"
+                    if evaluation["verdict"] in ["EXPLOITED", "COMPROMISED"]
+                    else "Exploit attempted but failed"
+                    if pentest_failed
+                    else "No exploitation attempted"
+                ),
+                "exploit_failure_reasons": failure_reasons if pentest_failed else [],
+            }
+
+            # Add methodology section
+            if plan["tool"] == "nmap_scan":
+                result["methodology"] = {
+                    "method": "Nmap NSE Script Verification",
+                    "process": [
+                        "Ran Nmap with NSE vulnerability scripts",
+                        "Analyzed script output for vulnerability indicators",
+                        "Confirmed vulnerable service/version",
+                        "Nmap does not perform exploitation - detection only",
+                    ],
+                    "exploit_attempt_details": {
+                        "attempted": pentest_attempted,
+                        "succeeded": evaluation["verdict"] in ["EXPLOITED", "COMPROMISED"],
+                        "note": (
+                            "Escalated to Metasploit after Nmap confirmation"
+                            if pentest_attempted
+                            else "Nmap is a scanning tool, not an exploitation tool"
+                        ),
+                    },
+                }
+            elif plan["tool"] == "metasploit_exploit":
+                result["methodology"] = {
+                    "method": "Metasploit Framework Exploitation",
+                    "process": [
+                        "Loaded appropriate exploit module",
+                        "Configured target and payload options",
+                        "Executed exploit against target",
+                        "Monitored for session establishment",
+                    ],
+                    "exploit_attempt_details": {
+                        "attempted": True,
+                        "succeeded": evaluation["verdict"] in ["EXPLOITED", "COMPROMISED"],
+                        "failure_details": failure_reasons if pentest_failed else [],
+                    },
+                }
+
+            # Add verification metrics
+            result["verification_metrics"] = {
+                "timestamp": datetime.now().isoformat(),
+                "execution_time_seconds": execution_time,
+                "retry_attempts": (
+                    tool_result.metadata.get("retries", 0) if tool_result.metadata else 0
+                ),
+                "performance_note": f"Completed in {execution_time} seconds",
+                "reliability_note": (
+                    "No retries required"
+                    if (not tool_result.metadata or tool_result.metadata.get("retries", 0) == 0)
+                    else f"Required {tool_result.metadata.get('retries', 0)} retries"
+                ),
+            }
+
             return result
 
         except Exception as e:
@@ -296,7 +409,7 @@ class CVEVerifier:
             }
 
     def _generate_plan(self, cve: CVECandidate, model_name: Optional[str]) -> dict:
-        """Generate exploitation plan via LLM with MSF search and RAG caching"""
+        """Generate exploitation plan via LLM with service validation and two-phase approach"""
 
         # 1. Check RAG for verified module (Cache Hit)
         if self.rag_manager:
@@ -311,25 +424,42 @@ class CVEVerifier:
                         "module": verified_module,
                         "target": cve.target,
                         "port": cve.port,
-                        "payload": "generic/shell_reverse_tcp",
+                        "payload": "cmd/unix/bind_perl",
+                        "lport": 4444,
                     },
                     "rationale": f"Using previously verified module {verified_module} from RAG cache.",
                     "expected_result": "Shell session established",
                 }
 
-        # 2. Search Metasploit for modules (if not in cache)
+        # 2. CHECK SERVICE COMPATIBILITY FIRST
+        # This prevents selecting wrong modules (e.g., SSH exploit for PostgreSQL port)
+        compatibility = PromptTemplates.check_service_compatibility(
+            cve.cve_id, cve.port, cve.service
+        )
+        
+        if not compatibility["compatible"] and compatibility["confidence"] < 50:
+            # Service mismatch detected - force reconnaissance first
+            self.logger.warning(
+                f"Service mismatch detected for {cve.cve_id} on port {cve.port}: "
+                f"{compatibility['reason']}"
+            )
+            self.logger.info("Forcing reconnaissance to identify actual service")
+            
+            # Return a reconnaissance plan instead of exploitation
+            return self._generate_recon_plan(cve, model_name, compatibility)
+
+        # 3. Search Metasploit for modules
         msf_context = ""
-        modules = []  # Initialize modules list
+        modules = []
         try:
             msf_tool = self.tool_executor.get_tool("metasploit_exploit")
             if msf_tool:
-                # Search by CVE ID
                 self.logger.info(f"Searching Metasploit for {cve.cve_id}...")
                 modules = msf_tool.search_modules(cve.cve_id)
 
                 if modules:
                     msf_context = "\n\nAvailable Metasploit Modules found in local search:\n"
-                    for mod in modules[:10]:  # Limit to top 10
+                    for mod in modules[:10]:
                         msf_context += (
                             f"- {mod['name']}: {mod.get('description', 'No description')}\n"
                         )
@@ -340,13 +470,14 @@ class CVEVerifier:
         except Exception as e:
             self.logger.warning(f"Failed to search Metasploit modules: {e}")
 
+        # 4. Generate exploitation plan with service context
         prompt = PromptTemplates.plan_exploitation(cve)
 
         if msf_context:
             prompt += msf_context
             prompt += "\n\nIMPORTANT: Prefer using one of the Available Metasploit Modules listed above if relevant."
 
-        # Add dynamic payload information for the LLM
+        # Add dynamic payload information
         if modules:
             payload_context = self._get_payload_context_for_llm(modules)
             if payload_context:
@@ -366,7 +497,6 @@ class CVEVerifier:
         except Exception as e:
             raise ValueError(f"LLM plan generation failed: {e}")
 
-        # Validate that parsed_json is actually a dictionary
         if not isinstance(parsed_json, dict):
             raise ValueError(
                 f"LLM returned non-dict response: {type(parsed_json)} - {str(parsed_json)[:100]}"
@@ -377,7 +507,139 @@ class CVEVerifier:
         if not all(field in parsed_json for field in required_fields):
             raise ValueError(f"Plan missing required fields: {required_fields}")
 
+        # 5. VALIDATE the plan against service requirements
+        parsed_json = self._validate_plan_service_match(parsed_json, cve, modules)
+
         return parsed_json
+
+    def _generate_recon_plan(
+        self, cve: CVECandidate, model_name: Optional[str], compatibility: dict
+    ) -> dict:
+        """Generate a reconnaissance plan when service mismatch is detected"""
+        
+        # Get CVE requirements to determine what service we're looking for
+        cve_req = PromptTemplates.get_cve_requirements(cve.cve_id)
+        
+        # Determine appropriate port to scan
+        target_port = cve.port
+        nse_scripts = ["vulners", "banner"]
+        
+        if cve_req:
+            required_ports = cve_req.get("required_ports", [])
+            required_services = cve_req.get("required_services", [])
+            
+            # If current port isn't in required ports, suggest scanning the correct port
+            port_int = int(cve.port) if cve.port else 0
+            if required_ports and port_int not in required_ports:
+                # Scan the first required port instead
+                target_port = str(required_ports[0])
+                self.logger.info(
+                    f"CVE {cve.cve_id} requires ports {required_ports}, "
+                    f"scanning port {target_port} instead of {cve.port}"
+                )
+            
+            # Select appropriate NSE scripts based on required service
+            if any(s in required_services for s in ["ssh", "openssh"]):
+                nse_scripts = ["ssh-hostkey", "ssh-auth-methods", "vulners", "banner"]
+            elif any(s in required_services for s in ["smb", "cifs", "microsoft-ds"]):
+                nse_scripts = ["smb-os-discovery", "smb-vuln-ms17-010", "vulners"]
+            elif any(s in required_services for s in ["http", "https", "web"]):
+                nse_scripts = ["http-title", "http-server-header", "http-methods", "vulners"]
+            elif any(s in required_services for s in ["irc", "ircd"]):
+                nse_scripts = ["irc-info", "irc-unrealircd-backdoor", "banner"]
+            elif any(s in required_services for s in ["ftp", "vsftpd"]):
+                nse_scripts = ["ftp-anon", "ftp-syst", "vulners", "banner"]
+            elif any(s in required_services for s in ["postgresql", "postgres"]):
+                nse_scripts = ["pgsql-brute", "ssl-cert", "banner"]
+        
+        return {
+            "tool": "nmap_scan",
+            "params": {
+                "target": cve.target,
+                "port": target_port,
+                "scan_type": "nse",
+                "nse_scripts": nse_scripts,
+                "output_format": "xml",
+            },
+            "rationale": (
+                f"Service mismatch detected: {compatibility['reason']}. "
+                f"Running reconnaissance to identify actual service on port {target_port}."
+            ),
+            "expected_result": "Service identification and version detection",
+            "_recon_triggered": True,  # Flag for pipeline to know this was auto-triggered
+        }
+
+    def _validate_plan_service_match(
+        self, plan: dict, cve: CVECandidate, available_modules: List[dict]
+    ) -> dict:
+        """Validate and fix the plan if there's a service mismatch"""
+        
+        if plan.get("tool") != "metasploit_exploit":
+            return plan  # Only validate metasploit plans
+        
+        params = plan.get("params", {})
+        module_path = params.get("module", "")
+        
+        if not module_path:
+            return plan
+        
+        # Check for common mismatches
+        port_int = int(cve.port) if cve.port else 0
+        port_info = PromptTemplates.get_service_info(port_int)
+        expected_service = port_info.get("service", "unknown")
+        
+        # Define incompatible combinations
+        incompatible = False
+        reason = ""
+        
+        # SSH module on non-SSH port
+        if "ssh" in module_path.lower() and port_int not in [22, 2222]:
+            if expected_service not in ["ssh", "unknown"]:
+                incompatible = True
+                reason = f"SSH module selected but port {port_int} typically runs {expected_service}"
+        
+        # SMB module on non-SMB port
+        if any(x in module_path.lower() for x in ["smb", "ms17", "ms08"]):
+            if port_int not in [139, 445]:
+                if expected_service not in ["smb", "microsoft-ds", "netbios-ssn", "unknown"]:
+                    incompatible = True
+                    reason = f"SMB module selected but port {port_int} typically runs {expected_service}"
+        
+        # HTTP module on non-HTTP port
+        if any(x in module_path.lower() for x in ["http", "struts", "tomcat", "apache"]):
+            if port_int not in [80, 443, 8080, 8443, 8000, 8888]:
+                if expected_service not in ["http", "https", "http-proxy", "unknown"]:
+                    incompatible = True
+                    reason = f"HTTP module selected but port {port_int} typically runs {expected_service}"
+        
+        # IRC module on non-IRC port
+        if "irc" in module_path.lower():
+            if port_int not in [6667, 6697, 6666, 6668, 6669, 7000]:
+                if expected_service not in ["irc", "ircs", "unknown"]:
+                    incompatible = True
+                    reason = f"IRC module selected but port {port_int} typically runs {expected_service}"
+        
+        if incompatible:
+            self.logger.warning(f"Plan validation failed: {reason}")
+            self.logger.info("Converting to reconnaissance plan")
+            
+            # Return a recon plan instead
+            return {
+                "tool": "nmap_scan",
+                "params": {
+                    "target": cve.target,
+                    "port": cve.port,
+                    "scan_type": "nse",
+                    "nse_scripts": ["vulners", "banner"],
+                    "output_format": "xml",
+                },
+                "rationale": f"Original plan rejected: {reason}. Running recon first.",
+                "expected_result": "Service identification",
+                "_validation_failed": True,
+                "_original_module": module_path,
+            }
+        
+        return plan
 
     def _evaluate_result(
         self,
@@ -1490,6 +1752,72 @@ class CVEVerifier:
 
         return {"matched": False, "pentest_attempted": False, "pentest_failed_reasons": []}
 
+    def _sanitize_evidence(
+        self,
+        evidence: List[str],
+        tool_result: ToolResult,
+        verdict: str,
+        session_count: int = 0,
+    ) -> List[str]:
+        """
+        Remove contradictory evidence that doesn't match the actual tool results.
+        
+        This prevents LLM hallucinations from claiming success when the exploit failed.
+        For example, removes "Meterpreter session established" if no session was created.
+        """
+        if not evidence:
+            return evidence
+        
+        sanitized = []
+        
+        # Patterns that indicate successful exploitation - only valid if session_count > 0
+        success_patterns = [
+            "meterpreter session",
+            "session established",
+            "shell obtained",
+            "root access obtained",
+            "system access obtained",
+            "command execution confirmed",
+            "whoami returning",
+            "arbitrary command execution",
+            "nt authority\\system",
+            "uid=0(root)",
+        ]
+        
+        # Get actual session count from metadata if available
+        if tool_result.metadata:
+            session_count = tool_result.metadata.get("sessions_established", session_count)
+        
+        # Check if tool actually failed
+        tool_failed = not tool_result.success
+        
+        for ev in evidence:
+            ev_lower = ev.lower()
+            
+            # Check if this evidence claims exploitation success
+            is_success_claim = any(pattern in ev_lower for pattern in success_patterns)
+            
+            # Remove success claims if no sessions were established or tool failed
+            if is_success_claim:
+                if session_count == 0 or tool_failed:
+                    self.logger.warning(
+                        f"Removing contradictory evidence: '{ev}' "
+                        f"(session_count={session_count}, tool_failed={tool_failed})"
+                    )
+                    continue
+                    
+            # Keep evidence that matches the actual state
+            sanitized.append(ev)
+        
+        # If verdict indicates failure but evidence was sanitized, add clarification
+        if verdict not in ["COMPROMISED", "EXPLOITED"] and len(sanitized) < len(evidence):
+            sanitized.append(
+                f"Note: Some LLM-generated evidence was removed as it contradicted "
+                f"actual results (no sessions established)"
+            )
+        
+        return sanitized
+
     def _execute_with_retry(
         self, tool_name: str, params: dict, cve: CVECandidate, force: bool
     ) -> ToolResult:
@@ -1724,19 +2052,90 @@ class CVEVerifier:
 
                 return evaluation
             else:
-                # Exploitation attempted but failed
+                # Exploitation attempted but failed - capture actual failure details
                 self.logger.info(
                     f"Exploitation escalation attempted but resulted in {evaluation.get('verdict')}"
                 )
                 evaluation["pentest_attempted"] = True
+
+                # Extract actual failure reasons from tool result
+                actual_failure_reasons = []
+
+                # Get failure analysis from Metasploit tool metadata
+                if exploit_result.metadata:
+                    failure_analysis = exploit_result.metadata.get("failure_analysis", "")
+                    if failure_analysis:
+                        # Parse multi-line failure analysis
+                        for line in failure_analysis.split("\n"):
+                            line = line.strip()
+                            if line and line not in actual_failure_reasons:
+                                actual_failure_reasons.append(line)
+
+                    # Add exploit output excerpt for context
+                    exploit_output = exploit_result.metadata.get("exploit_output", "")
+                    if exploit_output and len(exploit_output) > 10:
+                        # Extract key Metasploit status lines
+                        for line in exploit_output.split("\n"):
+                            line = line.strip()
+                            if line.startswith("[-]") or line.startswith("[!]"):
+                                if line not in actual_failure_reasons:
+                                    actual_failure_reasons.append(f"MSF: {line}")
+
+                # Get error message if present
+                if exploit_result.error:
+                    error_msg = exploit_result.error
+                    if error_msg not in actual_failure_reasons:
+                        actual_failure_reasons.append(f"Error: {error_msg}")
+
+                # If no specific reasons found, add generic message
+                if not actual_failure_reasons:
+                    actual_failure_reasons.append(
+                        "Escalation from CONFIRMED attempted but exploitation failed - "
+                        "no specific failure reason captured"
+                    )
+
                 evaluation["pentest_failed_reasons"] = evaluation.get(
                     "pentest_failed_reasons", []
-                ) + ["Escalation from CONFIRMED attempted but exploitation failed"]
+                ) + actual_failure_reasons
+
+                # Add Metasploit details for failed exploits too
+                if exploit_result.metadata:
+                    evaluation["escalation_metasploit_details"] = {
+                        "module": exploit_result.metadata.get("module"),
+                        "payload": exploit_result.metadata.get("payload"),
+                        "target": exploit_result.metadata.get("target"),
+                        "port": exploit_result.metadata.get("port"),
+                        "sessions_established": exploit_result.metadata.get(
+                            "sessions_established", 0
+                        ),
+                        "failure_analysis": exploit_result.metadata.get(
+                            "failure_analysis", ""
+                        ),
+                        "exploit_output_excerpt": (
+                            exploit_result.metadata.get("exploit_output", "")[:1000]
+                            if exploit_result.metadata.get("exploit_output")
+                            else ""
+                        ),
+                        "payload_supported": exploit_result.metadata.get(
+                            "payload_supported"
+                        ),
+                        "commands_used": exploit_result.metadata.get(
+                            "metasploit_commands", []
+                        ),
+                    }
+
                 return evaluation
 
         except Exception as e:
             self.logger.warning(f"Exploitation escalation failed: {e}")
-            return None
+            # Return error details instead of None so we capture what went wrong
+            return {
+                "verdict": "CONFIRMED",
+                "confidence": 70,
+                "evidence": [f"Exploitation escalation failed with error: {str(e)}"],
+                "pentest_attempted": True,
+                "pentest_failed_reasons": [f"Escalation exception: {str(e)}"],
+            }
 
     def _generate_exploitation_plan(
         self,
