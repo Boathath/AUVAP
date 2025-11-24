@@ -213,6 +213,21 @@ class MetasploitToolEnhanced(Tool):
         
         return "\n".join(analysis) if analysis else "⚠️ UNKNOWN: No specific failure patterns detected"
     
+    def _get_local_ip(self, target_ip: str) -> str:
+        """Get local IP address used to reach the target"""
+        try:
+            # Create a dummy socket to determine the interface used to reach the target
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.settimeout(2)
+            # Use port 80 as a dummy destination (doesn't need to be open)
+            s.connect((target_ip, 80))
+            local_ip = s.getsockname()[0]
+            s.close()
+            return local_ip
+        except Exception as e:
+            self.logger.debug(f"Could not determine local IP: {e}")
+            return '127.0.0.1'
+
     def execute(self, **kwargs) -> ToolResult:
         """
         Execute Metasploit exploit with enhanced output capture
@@ -321,17 +336,27 @@ class MetasploitToolEnhanced(Tool):
             # Set LHOST/LPORT only if module supports them (typically for reverse shells)
             lhost_lport_supported = 'LHOST' in module_options and 'LPORT' in module_options
             if lhost_lport_supported:
-                if 'lhost' in params:
-                    try:
-                        exploit['LHOST'] = params['lhost']
-                    except Exception as e:
-                        self.logger.warning(f"Could not set LHOST: {e}")
+                # Determine LHOST
+                lhost = params.get('lhost')
+                if not lhost:
+                    # Auto-detect LHOST if not provided
+                    lhost = self._get_local_ip(target)
+                    self.logger.info(f"Auto-detected LHOST: {lhost}")
                 
-                if 'lport' in params:
-                    try:
-                        exploit['LPORT'] = params['lport']
-                    except Exception as e:
-                        self.logger.warning(f"Could not set LPORT: {e}")
+                try:
+                    exploit['LHOST'] = lhost
+                except Exception as e:
+                    self.logger.warning(f"Could not set LHOST: {e}")
+                
+                # Determine LPORT
+                lport = params.get('lport')
+                if not lport:
+                    lport = 4444 # Default Metasploit port
+                    
+                try:
+                    exploit['LPORT'] = lport
+                except Exception as e:
+                    self.logger.warning(f"Could not set LPORT: {e}")
             else:
                 self.logger.info(f"Module {module_path} does not support LHOST/LPORT options")
             
@@ -360,10 +385,20 @@ class MetasploitToolEnhanced(Tool):
             
             # Only add LHOST/LPORT commands if supported
             if lhost_lport_supported:
-                if 'lhost' in params:
-                    exploit_command += f"set LHOST {params['lhost']}\n"
-                if 'lport' in params:
-                    exploit_command += f"set LPORT {params['lport']}\n"
+                # Use the values we set in the exploit object (including auto-detected ones)
+                try:
+                    val_lhost = exploit['LHOST']
+                    exploit_command += f"set LHOST {val_lhost}\n"
+                except Exception:
+                    if 'lhost' in params:
+                        exploit_command += f"set LHOST {params['lhost']}\n"
+                
+                try:
+                    val_lport = exploit['LPORT']
+                    exploit_command += f"set LPORT {val_lport}\n"
+                except Exception:
+                    if 'lport' in params:
+                        exploit_command += f"set LPORT {params['lport']}\n"
             
             # Add additional options if provided
             for option in additional_options:
@@ -413,10 +448,20 @@ class MetasploitToolEnhanced(Tool):
             if payload_supported:
                 output += f"  set PAYLOAD {payload}\n"
             if lhost_lport_supported:
-                if 'lhost' in params:
-                    output += f"  set LHOST {params['lhost']}\n"
-                if 'lport' in params:
-                    output += f"  set LPORT {params['lport']}\n"
+                # Reflect actual values used
+                try:
+                    val_lhost = exploit['LHOST']
+                    output += f"  set LHOST {val_lhost}\n"
+                except Exception:
+                    if 'lhost' in params:
+                        output += f"  set LHOST {params['lhost']}\n"
+                
+                try:
+                    val_lport = exploit['LPORT']
+                    output += f"  set LPORT {val_lport}\n"
+                except Exception:
+                    if 'lport' in params:
+                        output += f"  set LPORT {params['lport']}\n"
             output += f"  exploit\n"
             
             # Add captured exploit output
@@ -435,10 +480,20 @@ class MetasploitToolEnhanced(Tool):
                 commands.append(f"set PAYLOAD {payload}")
             
             if lhost_lport_supported:
-                if 'lhost' in params:
-                    commands.append(f"set LHOST {params['lhost']}")
-                if 'lport' in params:
-                    commands.append(f"set LPORT {params['lport']}")
+                # Reflect the actual LHOST/LPORT used (including auto-detected values)
+                try:
+                    val_lhost = exploit['LHOST']
+                    commands.append(f"set LHOST {val_lhost}")
+                except Exception:
+                    if 'lhost' in params:
+                        commands.append(f"set LHOST {params['lhost']}")
+                
+                try:
+                    val_lport = exploit['LPORT']
+                    commands.append(f"set LPORT {val_lport}")
+                except Exception:
+                    if 'lport' in params:
+                        commands.append(f"set LPORT {params['lport']}")
             
             # Add additional options to commands
             for option in additional_options:
