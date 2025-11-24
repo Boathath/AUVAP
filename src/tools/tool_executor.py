@@ -24,6 +24,9 @@ class ToolExecutor:
             'metasploit_exploit': MetasploitToolEnhanced(),
             'patch_check': PatchCheckerTool()
         }
+        
+        # Store Nmap tool for NSE script suggestions
+        self.nmap_tool = self.tools['nmap_scan']
     
     def execute_tool(self, tool_name: str, params: dict, 
                      cve: CVECandidate, force: bool = False) -> ToolResult:
@@ -105,3 +108,11 @@ class ToolExecutor:
     def get_available_tools(self) -> List[str]:
         """Return list of available tool names"""
         return list(self.tools.keys())
+    
+    def suggest_nse_scripts(self, service: str, port: str) -> List[str]:
+        """Suggest NSE scripts for a service and port"""
+        return self.nmap_tool.suggest_scripts_for_service(service, port)
+    
+    def get_nse_script_info(self) -> Dict[str, List[str]]:
+        """Get available NSE scripts and categories"""
+        return self.nmap_tool.get_available_scripts()

