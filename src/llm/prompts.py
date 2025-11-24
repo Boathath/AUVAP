@@ -81,8 +81,22 @@ CRITICAL: metasploit_exploit REQUIRES these parameters:
 - module: Metasploit module path (e.g., "exploit/windows/smb/ms17_010_eternalblue")
 - target: Target IP address
 - port: Target port number
-- payload: Payload to use (optional, defaults to generic/shell_bind_tcp)
+- payload: Payload to use (IMPORTANT - select based on target OS, see below)
 - lport: Local port for bind shell (required for bind_tcp payloads)
+
+PAYLOAD SELECTION RULES (CRITICAL FOR SUCCESS):
+- exploit/unix/* or exploit/bsd/*: Use "cmd/unix/bind_perl" (NOT generic/shell_bind_tcp)
+- exploit/linux/*: Use "linux/x86/shell_bind_tcp" or "cmd/unix/bind_perl"
+- exploit/windows/*: Use "windows/x64/shell_bind_tcp" or "windows/meterpreter/bind_tcp"
+- exploit/multi/*: Check service type, prefer "cmd/unix/bind_perl" for Unix services
+
+COMMON WORKING PAYLOADS BY CVE:
+- UnrealIRCd (CVE-2010-2075): "cmd/unix/bind_perl"
+- vsftpd 2.3.4: "cmd/unix/interact"
+- Samba usermap: "cmd/unix/bind_netcat"
+- Distcc: "cmd/unix/bind_perl"
+- Tomcat/Struts: "java/meterpreter/bind_tcp"
+- Apache mod_cgi/Shellshock: "cmd/unix/reverse_bash"
 
 NSE SCRIPT ENHANCEMENTS:
 - nmap_scan now supports NSE scripts for advanced vulnerability detection
