@@ -147,6 +147,54 @@ COMPROMISE THE TARGET. JSON ONLY:
         )
 
     @staticmethod
+    def evaluate_reconnaissance_result(
+        cve: CVECandidate, tool_output: str, expected_result: str
+    ) -> str:
+        """Evaluate nmap_scan reconnaissance results for service matching"""
+        return f"""RECONNAISSANCE ASSESSMENT: Does target service match CVE {cve.cve_id} requirements?
+
+TARGET: {cve.get_target_string()}
+CVE SERVICE REQUIREMENTS: {cve.service} {cve.version or ''}
+SCAN RESULTS:
+{tool_output}
+
+SERVICE MATCH ANALYSIS:
+1. Does detected service match CVE requirements? (YES/NO/PARTIAL)
+2. Is the correct application framework present? (YES/NO/UNKNOWN)  
+3. Are required ports open and vulnerable? (YES/NO/MIXED)
+4. Should we proceed to exploitation? (YES/NO/NEED_MORE_INFO)
+
+DECISION MATRIX:
+- SERVICE MATCH + VULNERABLE VERSION → PROCEED TO EXPLOITATION
+- SERVICE MISMATCH → USE ALTERNATIVE VULNS OR DIFFERENT APPROACH  
+- SERVICE MATCHES BUT PATCHED → TRY DIFFERENT EXPLOIT MODULES
+- INSUFFICIENT INFO → RUN DETAILED RECONNAISSANCE
+
+RETURN ASSESSMENT JSON:
+{{
+  "service_match": "YES|NO|PARTIAL|UNKNOWN",
+  "proceed_to_exploit": "YES|NO|NEED_MORE_INFO", 
+  "recommended_action": "EXPLOIT|RECON|ALTERNATIVE|ABORT",
+  "evidence": ["service fingerprint", "version detection", "port status", "..."],
+  "confidence": 0-100
+}}
+
+RECONNAISSANCE COMPLETE: Use results to guide next attack phase."""
+
+    @staticmethod
+    def evaluate_result_with_service_check(
+        cve: CVECandidate, tool_name: str, tool_output: str, expected_result: str
+    ) -> str:
+        """Enhanced evaluation that considers service matching from reconnaissance"""
+        
+        if tool_name == "nmap_scan":
+            # Use reconnaissance evaluation for nmap results
+            return PromptTemplates.evaluate_reconnaissance_result(cve, tool_output, expected_result)
+        else:
+            # Use exploitation evaluation for other tools
+            return PromptTemplates.evaluate_result_enhanced(cve, tool_name, tool_output, expected_result)
+
+    @staticmethod
     def evaluate_result_enhanced(
         cve: CVECandidate, tool_name: str, tool_output: str, expected_result: str
     ) -> str:
@@ -315,14 +363,27 @@ CVSS: {cve.cvss_score or 'N/A'}
 SEVERITY: {cve.severity or 'UNKNOWN'}
 WEAKNESS: {cve.description or 'No description'}
 
-INITIAL ASSAULT FAILED. We need to ADAPT and OVERCOME.
-Mission remains the same: COMPLETE SYSTEM COMPROMISE.
+RECONNAISSANCE COMPLETE. Now determine attack strategy based on service match.
+
+IF SERVICE MATCHES CVE REQUIREMENTS:
+- Proceed with metasploit_exploit for the confirmed vulnerability
+- Use appropriate payload and exploit parameters
+
+IF SERVICE MISMATCH DETECTED:
+- Target service does not match CVE requirements (e.g., Tomcat vs Struts2)
+- Choose alternative approach: auxiliary/scanner modules for the actual service
+- Look for other vulnerabilities in the detected service
+- Consider generic attacks against the actual service type
 
 CRITICAL: Respond with ONLY valid JSON. No excuses.
 
+SERVICE MATCH RESULT: [SERVICE_MATCHES|SERVICE_MISMATCH|INSUFFICIENT_INFO]
+
 {{
-  "params": {{"target": "{cve.target}", "port": {cve.port}, "aggressive": true, "fallback_tactic": "brute_force"}},
-  "expected_result": "Evidence of successful exploitation, shell access, or system compromise"
+  "tool": "tool_name", 
+  "params": {{"target": "{cve.target}", "port": {cve.port}, "aggressive": true}},
+  "rationale": "Attack strategy based on reconnaissance results",
+  "expected_result": "Service confirmation and appropriate exploitation path"
 }}
 
 FALLBACK TACTICS by WEAPON:
