@@ -149,6 +149,31 @@ class PromptTemplates:
             "exploit_type": "rce",
             "modules": ["exploit/multi/postgres/postgres_copy_from_program_cmd_exec"],
         },
+        # MySQL vulnerabilities
+        "CVE-2016-6662": {
+            "required_services": ["mysql", "mariadb"],
+            "required_ports": [3306],
+            "description": "MySQL Remote Root Code Execution / Privilege Escalation",
+            "exploit_type": "rce",
+            "modules": ["auxiliary/scanner/mysql/mysql_version", "auxiliary/admin/mysql/mysql_sql"],
+            "note": "This CVE requires MySQL authentication or file write access. Not directly exploitable without credentials.",
+        },
+        "CVE-2012-2122": {
+            "required_services": ["mysql", "mariadb"],
+            "required_ports": [3306],
+            "description": "MySQL Authentication Bypass",
+            "exploit_type": "auth_bypass",
+            "modules": ["auxiliary/scanner/mysql/mysql_authbypass_hashdump"],
+        },
+        # VNC vulnerabilities
+        "CVE-2019-8262": {
+            "required_services": ["vnc", "rfb"],
+            "required_ports": [5900, 5901, 5902, 5903],
+            "description": "VNC Authentication Bypass",
+            "exploit_type": "auth_bypass",
+            "modules": ["auxiliary/scanner/vnc/vnc_none_auth", "exploit/multi/vnc/vnc_keyboard_exec"],
+            "note": "VNC vulnerability - check for no-auth or weak authentication first.",
+        },
     }
 
     @staticmethod
@@ -836,4 +861,155 @@ Provide:
 4. Areas for improvement
 
 Return markdown-formatted analysis.
+"""
+
+    @staticmethod
+    def plan_exploitation_with_module_info(
+        cve: "CVECandidate",
+        module_details: list,
+        recon_results: str = "",
+    ) -> str:
+        """
+        Generate exploitation plan with ACTUAL module information from Metasploit.
+
+        This is the key method for intelligent module selection - it provides
+        the LLM with real data about what options each module requires.
+
+        Args:
+            cve: Target CVE candidate
+            module_details: List of detailed module info dicts from ModuleInfoProvider
+            recon_results: Optional reconnaissance results
+        """
+        # Build comprehensive module information
+        module_context = ""
+        if module_details:
+            module_context = "AVAILABLE MODULES WITH DETAILED REQUIREMENTS:\n"
+            module_context += "=" * 60 + "\n\n"
+
+            for mod in module_details[:5]:
+                mod_path = mod.get("full_path", mod.get("name", "unknown"))
+                mod_desc = mod.get("description", "No description")
+
+                module_context += f"MODULE: {mod_path}\n"
+                module_context += f"Description: {mod_desc[:150]}...\n" if len(mod_desc) > 150 else f"Description: {mod_desc}\n"
+                module_context += f"Rank: {mod.get('rank', 'unknown')}\n"
+
+                # Platforms
+                platforms = mod.get("platforms", [])
+                if platforms:
+                    module_context += f"Platforms: {', '.join(platforms[:5])}\n"
+
+                # Required options - CRITICAL for LLM to know
+                required = mod.get("required_options", [])
+                if required:
+                    module_context += f"REQUIRED OPTIONS: {', '.join(required)}\n"
+
+                # All available options
+                all_opts = mod.get("option_names", [])
+                important_opts = [
+                    o for o in all_opts
+                    if o.upper() in ["RHOSTS", "RHOST", "RPORT", "PAYLOAD", "LHOST", "LPORT",
+                                     "TARGETURI", "SSL", "SRVHOST", "FORCEEXPLOIT", "DEFANGEDMODE"]
+                ]
+                if important_opts:
+                    module_context += f"Key Options: {', '.join(important_opts)}\n"
+
+                # Safety options available
+                has_force = mod.get("has_force_exploit", False)
+                has_defang = mod.get("has_defanged_mode", False)
+                safety_info = []
+                if has_force:
+                    safety_info.append("ForceExploit=YES")
+                if has_defang:
+                    safety_info.append("DefangedMode=YES (set to false)")
+                if safety_info:
+                    module_context += f"Safety Options: {', '.join(safety_info)}\n"
+
+                # Compatible payloads - CRITICAL for correct payload selection
+                payloads = mod.get("compatible_payloads", [])
+                if payloads:
+                    module_context += f"Compatible Payloads ({len(payloads)} total):\n"
+                    for p in payloads[:8]:
+                        module_context += f"  - {p}\n"
+                else:
+                    module_context += "Compatible Payloads: Module may have built-in payload\n"
+
+                module_context += "\n" + "-" * 40 + "\n\n"
+
+            module_context += """
+CRITICAL SELECTION RULES:
+1. ONLY use options that exist in the module's "Key Options" list
+2. Do NOT set ForceExploit if not listed in Safety Options
+3. Do NOT set DefangedMode if not listed in Safety Options
+4. ONLY use payloads from the "Compatible Payloads" list
+5. If module has no compatible payloads listed, it may have a built-in payload
+"""
+        else:
+            module_context = """
+NO MODULES WITH DETAILED INFO AVAILABLE.
+Recommend running nmap_scan for service identification first.
+"""
+
+        # Get service requirements
+        cve_req = PromptTemplates.get_cve_requirements(cve.cve_id)
+        port_info = PromptTemplates.get_service_info(cve.port)
+
+        service_context = ""
+        if cve_req:
+            service_context = f"""
+CVE SERVICE REQUIREMENTS:
+- Required Services: {', '.join(cve_req.get('required_services', []))}
+- Required Ports: {cve_req.get('required_ports', [])}
+- Exploit Type: {cve_req.get('exploit_type', 'unknown')}
+"""
+            if cve_req.get('note'):
+                service_context += f"- IMPORTANT: {cve_req['note']}\n"
+
+        recon_context = ""
+        if recon_results:
+            recon_context = f"""
+RECONNAISSANCE RESULTS:
+{recon_results}
+"""
+
+        return f"""INTELLIGENT EXPLOITATION PLANNING for CVE {cve.cve_id}
+
+You have been provided with ACTUAL MODULE INFORMATION from Metasploit.
+Use this data to select the correct module, options, and payload.
+
+TARGET:
+- IP: {cve.target}
+- Port: {cve.port}
+- Reported Service: {cve.service} {cve.version or ''}
+- OS: {cve.os_info or 'Unknown'}
+
+{service_context}
+{recon_context}
+{module_context}
+
+RESPONSE FORMAT:
+You MUST respond with ONLY a JSON object. No explanations before or after.
+
+CORRECT RESPONSE EXAMPLE:
+{{
+  "tool": "metasploit_exploit",
+  "params": {{
+    "module": "exploit/unix/ftp/vsftpd_234_backdoor",
+    "target": "{cve.target}",
+    "port": {cve.port},
+    "payload": "cmd/unix/interact"
+  }},
+  "rationale": "Selected module matches CVE and service, using compatible payload",
+  "expected_result": "Interactive shell session"
+}}
+
+RULES FOR params:
+1. "module" - Use EXACT path from the modules above
+2. "target" - Use {cve.target}
+3. "port" - Use {cve.port}
+4. "payload" - MUST be from the Compatible Payloads list for your chosen module
+5. Only include options that the module actually supports (check Key Options)
+6. Do NOT include ForceExploit or DefangedMode unless module supports them
+
+JSON RESPONSE ONLY:
 """

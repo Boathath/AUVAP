@@ -5,6 +5,7 @@ from src.tools.metasploit_tool_enhanced import MetasploitToolEnhanced
 from src.tools.patch_checker import PatchCheckerTool
 from src.tools.tool_executor import ToolExecutor
 from src.tools.payload_manager import PayloadManager, PayloadSelectionResult
+from src.tools.module_info_provider import ModuleInfoProvider, ModuleInfo
 
 __all__ = [
     "Tool",
@@ -16,4 +17,6 @@ __all__ = [
     "ToolExecutor",
     "PayloadManager",
     "PayloadSelectionResult",
+    "ModuleInfoProvider",
+    "ModuleInfo",
 ]

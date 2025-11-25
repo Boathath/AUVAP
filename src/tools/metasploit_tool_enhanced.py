@@ -3,9 +3,10 @@ import time
 import logging
 import subprocess
 import socket
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional, Any, Tuple
 from src.tools.base import Tool, ToolResult
 from src.tools.payload_manager import PayloadManager, PayloadSelectionResult
+from src.tools.module_info_provider import ModuleInfoProvider, ModuleInfo
 
 
 class MetasploitToolEnhanced(Tool):
@@ -28,6 +29,7 @@ class MetasploitToolEnhanced(Tool):
         self.client = None
         self.logger = logging.getLogger(__name__)
         self.payload_manager = PayloadManager()
+        self.module_info_provider = ModuleInfoProvider()
         self.payload_manager = PayloadManager()
 
     def _check_service_running(self) -> bool:
@@ -113,6 +115,8 @@ class MetasploitToolEnhanced(Tool):
                 self.logger.info("Connected to Metasploit RPC")
                 # Update payload manager with client for dynamic payload queries
                 self.payload_manager.set_client(self.client)
+                # Update module info provider with client for module queries
+                self.module_info_provider.set_client(self.client)
             except Exception as e:
                 self.logger.error(f"Failed to connect to Metasploit: {e}")
                 raise
@@ -649,6 +653,112 @@ class MetasploitToolEnhanced(Tool):
         self._connect()
         return self.payload_manager.get_all_fallbacks(module_path)
 
+    # =========================================================================
+    # MODULE INFO PROVIDER INTEGRATION
+    # =========================================================================
+
+    def get_module_info(self, module_path: str) -> Optional[ModuleInfo]:
+        """
+        Get detailed information about a specific module.
+
+        This method queries Metasploit for actual module options, compatible
+        payloads, targets, and other metadata. Use this to understand what
+        parameters a module actually requires.
+
+        Args:
+            module_path: Full module path (e.g., "exploit/windows/smb/ms17_010_eternalblue")
+
+        Returns:
+            ModuleInfo object with complete module details, or None if unavailable
+        """
+        self._connect()
+        return self.module_info_provider.get_module_info(module_path)
+
+    def get_module_info_for_llm(self, module_path: str) -> str:
+        """
+        Get formatted module information for LLM prompts.
+
+        Returns a human-readable string describing the module's options,
+        compatible payloads, and requirements suitable for LLM consumption.
+
+        Args:
+            module_path: Full module path
+
+        Returns:
+            Formatted string for LLM prompt inclusion
+        """
+        self._connect()
+        return self.module_info_provider.format_module_info_for_llm(module_path)
+
+    def search_modules_with_details(
+        self, cve_id: str, max_results: int = 5
+    ) -> List[Dict[str, Any]]:
+        """
+        Search for modules related to a CVE with detailed information.
+
+        Unlike search_modules(), this method returns detailed info including:
+        - Required and optional options
+        - Compatible payloads
+        - Target platforms
+        - Whether ForceExploit/DefangedMode are supported
+
+        Args:
+            cve_id: CVE identifier (e.g., "CVE-2017-0144")
+            max_results: Maximum number of results
+
+        Returns:
+            List of detailed module info dictionaries
+        """
+        self._connect()
+        return self.module_info_provider.search_modules_for_cve(cve_id, max_results)
+
+    def validate_exploit_params(
+        self, module_path: str, params: Dict[str, Any]
+    ) -> Tuple[bool, List[str], Dict[str, Any]]:
+        """
+        Validate exploit parameters against module requirements.
+
+        This prevents errors like "Unknown datastore option" by checking
+        if the provided options actually exist in the module.
+
+        Args:
+            module_path: Full module path
+            params: Parameters to validate (e.g., {"RHOSTS": "x.x.x.x", "ForceExploit": True})
+
+        Returns:
+            Tuple of (is_valid, error_messages, corrected_params)
+            - is_valid: True if all required options are present
+            - error_messages: List of validation errors/warnings
+            - corrected_params: Parameters with invalid options removed
+        """
+        self._connect()
+        return self.module_info_provider.validate_module_options(module_path, params)
+
+    def get_best_payload(
+        self,
+        module_path: str,
+        target_platform: str = "",
+        prefer_bind: bool = True,
+    ) -> Optional[str]:
+        """
+        Get the best compatible payload for a module.
+
+        Uses actual Metasploit compatibility data to select the most
+        appropriate payload, not hardcoded mappings.
+
+        Args:
+            module_path: Full module path
+            target_platform: Target platform hint (unix, windows, etc.)
+            prefer_bind: Prefer bind shells (better for lab environments)
+
+        Returns:
+            Best payload path or None
+        """
+        self._connect()
+        return self.module_info_provider.get_best_payload_for_module(
+            module_path, target_platform, prefer_bind
+        )
+
     def execute(self, **kwargs) -> ToolResult:
         """
         Execute Metasploit exploit with enhanced output capture
@@ -702,15 +812,56 @@ class MetasploitToolEnhanced(Tool):
             target = params["target"]
             port = params["port"]
 
+            # VALIDATE OPTIONS BEFORE EXECUTION
+            # This prevents "Unknown datastore option" errors
+            validation_warnings = []
+            if hasattr(self, 'module_info_provider') and self.module_info_provider:
+                try:
+                    extra_options = {
+                        k: v for k, v in params.items()
+                        if k not in ["module", "target", "port", "payload", "lhost", "lport", "service"]
+                    }
+                    if extra_options:
+                        is_valid, errors, corrected = self.module_info_provider.validate_module_options(
+                            module_path, extra_options
+                        )
+                        validation_warnings.extend(errors)
+                        for err in errors:
+                            self.logger.warning(f"Option validation: {err}")
+                except Exception as val_err:
+                    self.logger.debug(f"Option validation skipped: {val_err}")
+
             # Use intelligent payload selection based on module type and target info
             requested_payload = params.get("payload", "generic/shell_bind_tcp")
             service = params.get("service", "")  # Service hint if available
-            payload = self._select_payload(
-                module_path,
-                requested_payload,
-                port=int(port) if port else None,
-                service=service,
-            )
+
+            # Try to get best payload from module info provider first
+            best_payload = None
+            if hasattr(self, 'module_info_provider') and self.module_info_provider:
+                try:
+                    platform = ""
+                    port_int = int(port) if port else 0
+                    if port_int in [139, 445, 3389, 135]:
+                        platform = "windows"
+                    elif port_int in [22, 21, 23, 5900, 6667, 3306, 5432]:
+                        platform = "unix"
+                    best_payload = self.module_info_provider.get_best_payload_for_module(
+                        module_path, platform, prefer_bind=True
+                    )
+                except Exception:
+                    pass
+
+            # Use best_payload if found, otherwise fall back to selection logic
+            if best_payload:
+                self.logger.info(f"Using module-info-selected payload: {best_payload}")
+                payload = best_payload
+            else:
+                payload = self._select_payload(
+                    module_path,
+                    requested_payload,
+                    port=int(port) if port else None,
+                    service=service,
+                )
 
             # Load exploit module
             try:

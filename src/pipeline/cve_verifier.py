@@ -451,7 +451,7 @@ class CVEVerifier:
             }
 
     def _generate_plan(self, cve: CVECandidate, model_name: Optional[str]) -> dict:
-        """Generate exploitation plan via LLM with service validation and two-phase approach"""
+        """Generate exploitation plan via LLM with service validation and module info"""
 
         # 1. Check RAG for verified module (Cache Hit)
         if self.rag_manager:
@@ -460,13 +460,15 @@ class CVEVerifier:
                 self.logger.info(
                     f"RAG Cache Hit: Found verified module {verified_module} for {cve.cve_id}"
                 )
+                # Get best payload for verified module
+                payload = self._get_best_payload_for_module(verified_module, cve)
                 return {
                     "tool": "metasploit_exploit",
                     "params": {
                         "module": verified_module,
                         "target": cve.target,
                         "port": cve.port,
-                        "payload": "cmd/unix/bind_perl",
+                        "payload": payload,
                         "lport": 4444,
                     },
                     "rationale": f"Using previously verified module {verified_module} from RAG cache.",
@@ -490,38 +492,52 @@ class CVEVerifier:
             # Return a reconnaissance plan instead of exploitation
             return self._generate_recon_plan(cve, model_name, compatibility)
 
-        # 3. Search Metasploit for modules
-        msf_context = ""
+        # 3. Search Metasploit for modules WITH DETAILED INFO
+        msf_tool = self.tool_executor.get_tool("metasploit_exploit")
         modules = []
-        try:
-            msf_tool = self.tool_executor.get_tool("metasploit_exploit")
-            if msf_tool:
-                self.logger.info(f"Searching Metasploit for {cve.cve_id}...")
-                modules = msf_tool.search_modules(cve.cve_id)
+        module_details = []
 
-                if modules:
-                    msf_context = (
-                        "\n\nAvailable Metasploit Modules found in local search:\n"
-                    )
-                    for mod in modules[:10]:
-                        msf_context += f"- {mod['name']}: {mod.get('description', 'No description')}\n"
-                else:
-                    msf_context = "\n\nNo Metasploit modules found matching this CVE in local search."
-        except Exception as e:
-            self.logger.warning(f"Failed to search Metasploit modules: {e}")
+        if msf_tool:
+            try:
+                self.logger.info(f"Searching Metasploit for {cve.cve_id} with detailed info...")
 
-        # 4. Generate exploitation plan with service context
-        prompt = PromptTemplates.plan_exploitation(cve)
+                # Try to get detailed module info (new method)
+                if hasattr(msf_tool, "search_modules_with_details"):
+                    module_details = msf_tool.search_modules_with_details(cve.cve_id, max_results=5)
+                    self.logger.info(f"Found {len(module_details)} modules with detailed info")
 
-        if msf_context:
-            prompt += msf_context
-            prompt += "\n\nIMPORTANT: Prefer using one of the Available Metasploit Modules listed above if relevant."
+                # Fallback to basic search if no detailed info
+                if not module_details:
+                    modules = msf_tool.search_modules(cve.cve_id)
+                    self.logger.info(f"Found {len(modules)} modules via basic search")
 
-        # Add dynamic payload information
-        if modules:
-            payload_context = self._get_payload_context_for_llm(modules)
-            if payload_context:
-                prompt += payload_context
+            except Exception as e:
+                self.logger.warning(f"Failed to search Metasploit modules: {e}")
+
+        # 4. Generate exploitation plan with ACTUAL module info
+        if module_details:
+            # Use new intelligent prompt with real module data
+            prompt = PromptTemplates.plan_exploitation_with_module_info(
+                cve, module_details, recon_results=""
+            )
+            self.logger.info("Using intelligent exploitation prompt with module details")
+        else:
+            # Fallback to old prompt
+            prompt = PromptTemplates.plan_exploitation(cve)
+
+            # Add basic module list if available
+            if modules:
+                msf_context = "\n\nAvailable Metasploit Modules found in local search:\n"
+                for mod in modules[:10]:
+                    msf_context += f"- {mod['name']}: {mod.get('description', 'No description')}\n"
+                prompt += msf_context
+                prompt += "\n\nIMPORTANT: Prefer using one of the Available Metasploit Modules listed above if relevant."
+
+            # Add dynamic payload information
+            if modules:
+                payload_context = self._get_payload_context_for_llm(modules)
+                if payload_context:
+                    prompt += payload_context
 
         try:
             response_str = self.llm_manager.call_with_rag(
@@ -548,9 +564,84 @@ class CVEVerifier:
             raise ValueError(f"Plan missing required fields: {required_fields}")
 
         # 5. VALIDATE the plan against service requirements
-        parsed_json = self._validate_plan_service_match(parsed_json, cve, modules)
+        parsed_json = self._validate_plan_service_match(parsed_json, cve, modules or module_details)
+
+        # 6. VALIDATE options against actual module requirements (NEW)
+        if parsed_json.get("tool") == "metasploit_exploit" and msf_tool:
+            parsed_json = self._validate_and_fix_exploit_params(parsed_json, msf_tool, cve)
 
         return parsed_json
+
+    def _get_best_payload_for_module(
+        self, module_path: str, cve: CVECandidate
+    ) -> str:
+        """Get the best payload for a module using the module info provider."""
+        try:
+            msf_tool = self.tool_executor.get_tool("metasploit_exploit")
+            if msf_tool and hasattr(msf_tool, "get_best_payload"):
+                # Infer platform from port/service
+                platform = ""
+                port_int = int(cve.port) if cve.port else 0
+                if port_int in [139, 445, 3389, 135]:
+                    platform = "windows"
+                elif port_int in [22, 21, 23, 5900, 6667, 3306, 5432]:
+                    platform = "unix"
+
+                payload = msf_tool.get_best_payload(
+                    module_path, target_platform=platform, prefer_bind=True
+                )
+                if payload:
+                    return payload
+        except Exception as e:
+            self.logger.debug(f"Failed to get best payload: {e}")
+
+        # Fallback
+        return "cmd/unix/bind_perl"
+
+    def _validate_and_fix_exploit_params(
+        self, plan: dict, msf_tool: Any, cve: CVECandidate
+    ) -> dict:
+        """Validate and fix exploit parameters against actual module requirements."""
+        params = plan.get("params", {})
+        module_path = params.get("module", "")
+
+        if not module_path:
+            return plan
+
+        # Skip validation if tool doesn't support it
+        if not hasattr(msf_tool, "validate_exploit_params"):
+            return plan
+
+        try:
+            # Validate options
+            is_valid, errors, corrected = msf_tool.validate_exploit_params(
+                module_path, params
+            )
+
+            if errors:
+                for err in errors:
+                    self.logger.warning(f"Param validation: {err}")
+
+            # Apply corrections
+            if corrected != params:
+                self.logger.info(f"Applied parameter corrections for {module_path}")
+                plan["params"] = corrected
+
+                # If payload was removed, get a valid one
+                if "payload" not in corrected and "payload" in params:
+                    best_payload = self._get_best_payload_for_module(module_path, cve)
+                    plan["params"]["payload"] = best_payload
+                    self.logger.info(f"Set payload to {best_payload}")
+
+            # Get best payload if none specified
+            if "payload" not in plan["params"]:
+                best_payload = self._get_best_payload_for_module(module_path, cve)
+                plan["params"]["payload"] = best_payload
+
+        except Exception as e:
+            self.logger.warning(f"Parameter validation failed: {e}")
+
+        return plan
 
     def _generate_recon_plan(
         self, cve: CVECandidate, model_name: Optional[str], compatibility: dict
