@@ -121,6 +121,29 @@ class MetasploitToolEnhanced(Tool):
                 self.logger.error(f"Failed to connect to Metasploit: {e}")
                 raise
 
+    def _detect_module_type(self, module_path: str) -> str:
+        """
+        Detect the module type from the module path.
+
+        Metasploit modules are organized by type in their path:
+        - exploit/... -> exploit modules (drop shells)
+        - auxiliary/... -> auxiliary modules (scanners, fuzzers, admin tools)
+        - post/... -> post-exploitation modules
+
+        Args:
+            module_path: Full module path (e.g., "auxiliary/admin/mysql/mysql_sql")
+
+        Returns:
+            Module type string: "exploit", "auxiliary", or "post"
+        """
+        if module_path.startswith("auxiliary/"):
+            return "auxiliary"
+        elif module_path.startswith("post/"):
+            return "post"
+        else:
+            # Default to exploit for backwards compatibility
+            return "exploit"
+
     def _get_module_options(self, module_path: str) -> dict:
         """Get module options and their metadata"""
         try:
@@ -128,7 +151,8 @@ class MetasploitToolEnhanced(Tool):
             if not self.client:
                 return {}
 
-            exploit = self.client.modules.use("exploit", module_path)
+            module_type = self._detect_module_type(module_path)
+            exploit = self.client.modules.use(module_type, module_path)
 
             # Handle different pymetasploit3 versions
             if hasattr(exploit, "options"):
@@ -148,7 +172,7 @@ class MetasploitToolEnhanced(Tool):
 
             # Fallback: try to get options via RPC call
             try:
-                result = self.client.call("module.options", ["exploit", module_path])
+                result = self.client.call("module.options", [module_type, module_path])
                 if result and isinstance(result, dict):
                     return result
             except Exception as rpc_error:
@@ -169,8 +193,24 @@ class MetasploitToolEnhanced(Tool):
         options = self._get_module_options(module_path)
         return "LHOST" in options and "LPORT" in options
 
-    def _analyze_exploit_output(self, output, session_count: int) -> str:
-        """Analyze exploit output for specific failure patterns"""
+    def _analyze_exploit_output(
+        self, output, session_count: int, module_type: str = "exploit"
+    ) -> str:
+        """
+        Analyze exploit/auxiliary output for specific patterns.
+
+        For exploit modules: Success = session established
+        For auxiliary modules: Success = [+] patterns or "successful" in output
+                              (auxiliary modules don't create sessions)
+
+        Args:
+            output: Module output string
+            session_count: Number of sessions created
+            module_type: Type of module ("exploit", "auxiliary", or "post")
+
+        Returns:
+            Analysis string describing the result
+        """
         if not output:
             return "NO OUTPUT: No exploit output captured - check RPC connection"
 
@@ -185,6 +225,61 @@ class MetasploitToolEnhanced(Tool):
         if session_count > 0:
             analysis.append(f"SESSION ESTABLISHED: Successfully created {session_count} session(s)")
             return "\n".join(analysis)
+
+        # AUXILIARY MODULE SUCCESS DETECTION
+        # Auxiliary modules don't create sessions - they perform actions like
+        # scanning, auth bypass, SQL injection, etc. Success is indicated by [+] patterns.
+        if module_type == "auxiliary":
+            auxiliary_success_patterns = [
+                ("[+]", "Auxiliary action completed with positive result"),
+                ("success", "Action reported success"),
+                ("vulnerable", "Target identified as vulnerable"),
+                ("found", "Target or resource found"),
+                ("logged in", "Authentication successful"),
+                ("bypass", "Bypass successful"),
+                ("access granted", "Access granted to target"),
+                ("executed", "Command/action executed"),
+                ("completed", "Action completed"),
+            ]
+
+            # Check for auxiliary success patterns
+            for pattern, description in auxiliary_success_patterns:
+                if pattern in output_lower:
+                    # Extract [+] lines for evidence
+                    success_lines = []
+                    for line in output.split("\n"):
+                        if "[+]" in line:
+                            success_lines.append(line.strip())
+
+                    if success_lines:
+                        analysis.append(
+                            f"AUXILIARY SUCCESS: {description}"
+                        )
+                        analysis.append(
+                            "SUCCESS INDICATORS:"
+                        )
+                        for line in success_lines[:5]:  # Limit to 5 lines
+                            analysis.append(f"  {line}")
+
+                    # Even without [+] lines, if we matched a success pattern
+                    if not success_lines and pattern != "[+]":
+                        analysis.append(
+                            f"AUXILIARY SUCCESS: {description} (no session expected)"
+                        )
+
+                    if analysis:
+                        return "\n".join(analysis)
+
+            # Check for explicit failures in auxiliary modules
+            if "[-]" in output and "[+]" not in output:
+                # Only failure indicators, no success
+                failure_lines = [
+                    line.strip() for line in output.split("\n") if "[-]" in line
+                ]
+                analysis.append("AUXILIARY FAILED: No success indicators found")
+                for line in failure_lines[:3]:
+                    analysis.append(f"  {line}")
+                return "\n".join(analysis)
 
         # Metasploit-specific status patterns
         if "[-]" in output:
@@ -279,7 +374,7 @@ class MetasploitToolEnhanced(Tool):
         if not analysis:
             # Include first 500 chars of output for debugging
             excerpt = output[:500].replace("\n", " | ")
-            analysis.append(f"UNKNOWN FAILURE: No specific pattern matched")
+            analysis.append("UNKNOWN FAILURE: No specific pattern matched")
             analysis.append(f"RAW OUTPUT: {excerpt}")
 
         return "\n".join(analysis)
@@ -839,6 +934,10 @@ class MetasploitToolEnhanced(Tool):
             target = params["target"]
             port = params["port"]
 
+            # Detect module type from path (exploit, auxiliary, or post)
+            module_type = self._detect_module_type(module_path)
+            self.logger.info(f"Loading {module_path} as type: {module_type}")
+
             # VALIDATE OPTIONS BEFORE EXECUTION
             # This prevents "Unknown datastore option" errors
             validation_warnings = []
@@ -858,41 +957,66 @@ class MetasploitToolEnhanced(Tool):
                 except Exception as val_err:
                     self.logger.debug(f"Option validation skipped: {val_err}")
 
-            # Use intelligent payload selection based on module type and target info
-            requested_payload = params.get("payload", "generic/shell_bind_tcp")
-            service = params.get("service", "")  # Service hint if available
+            # PAYLOAD SELECTION - Only for exploit modules
+            # Auxiliary and post modules don't use payloads
+            payload = "None"
+            payload_supported = False
+            payload_set_successfully = False
 
-            # Try to get best payload from module info provider first
-            best_payload = None
-            if hasattr(self, 'module_info_provider') and self.module_info_provider:
-                try:
-                    platform = ""
-                    port_int = int(port) if port else 0
-                    if port_int in [139, 445, 3389, 135]:
-                        platform = "windows"
-                    elif port_int in [22, 21, 23, 5900, 6667, 3306, 5432]:
-                        platform = "unix"
-                    best_payload = self.module_info_provider.get_best_payload_for_module(
-                        module_path, platform, prefer_bind=True
+            if module_type == "exploit":
+                # Use intelligent payload selection based on module type and target info
+                requested_payload = params.get("payload", "generic/shell_bind_tcp")
+                service = params.get("service", "")  # Service hint if available
+
+                # Try to get best payload from module info provider first
+                best_payload = None
+                if hasattr(self, 'module_info_provider') and self.module_info_provider:
+                    try:
+                        platform = ""
+                        port_int = int(port) if port else 0
+                        if port_int in [139, 445, 3389, 135]:
+                            platform = "windows"
+                        elif port_int in [22, 21, 23, 5900, 6667, 3306, 5432]:
+                            platform = "unix"
+                        best_payload = self.module_info_provider.get_best_payload_for_module(
+                            module_path, platform, prefer_bind=True
+                        )
+                    except Exception:
+                        pass
+
+                # Use best_payload if found, otherwise fall back to selection logic
+                if best_payload:
+                    self.logger.info(f"Using module-info-selected payload: {best_payload}")
+                    payload = best_payload
+                else:
+                    payload = self._select_payload(
+                        module_path,
+                        requested_payload,
+                        port=int(port) if port else None,
+                        service=service,
                     )
-                except Exception:
-                    pass
-
-            # Use best_payload if found, otherwise fall back to selection logic
-            if best_payload:
-                self.logger.info(f"Using module-info-selected payload: {best_payload}")
-                payload = best_payload
             else:
-                payload = self._select_payload(
-                    module_path,
-                    requested_payload,
-                    port=int(port) if port else None,
-                    service=service,
+                self.logger.info(
+                    f"Skipping payload selection for {module_type} module "
+                    f"(auxiliary/post modules don't use payloads)"
                 )
 
-            # Load exploit module
+            # Load module with CORRECT type (exploit, auxiliary, or post)
             try:
-                exploit = self.client.modules.use("exploit", module_path)
+                msf_module = self.client.modules.use(module_type, module_path)
+                # Check if module loaded correctly (returns False if invalid)
+                if msf_module is False or msf_module is None:
+                    return ToolResult(
+                        success=False,
+                        output="",
+                        error=f"Failed to load Metasploit module '{module_path}' as type '{module_type}'. "
+                              f"Module may not exist or type may be incorrect.",
+                        metadata={
+                            "execution_time": time.time() - start_time,
+                            "tool_name": "metasploit_exploit",
+                            "module_type": module_type,
+                        },
+                    )
             except Exception as e:
                 self.logger.error(f"Failed to load module {module_path}: {e}")
                 return ToolResult(
@@ -904,6 +1028,9 @@ class MetasploitToolEnhanced(Tool):
                         "tool_name": "metasploit_exploit",
                     },
                 )
+
+            # Use msf_module instead of exploit for consistency
+            exploit = msf_module
 
             # Get module options to check what's supported
             module_options = {}
@@ -927,73 +1054,79 @@ class MetasploitToolEnhanced(Tool):
 
             # Set required options
             exploit["RHOSTS"] = target
-            exploit["RPORT"] = int(port)
-
-            # ALWAYS try to set payload - the options detection is unreliable
-            # Some modules need payloads even if they don't list PAYLOAD in options
-            payload_supported = True  # Assume supported, catch exceptions
-            payload_set_successfully = False
-
-            # Get dynamic fallback payloads from PayloadManager
-            # This queries Metasploit for actual compatible payloads
-            dynamic_fallbacks = self.payload_manager.get_all_fallbacks(module_path)
-
-            # Build payload list: primary payload + dynamic fallbacks
-            payload_fallbacks = [payload]  # Start with selected payload
-            for fb in dynamic_fallbacks:
-                if fb not in payload_fallbacks:
-                    payload_fallbacks.append(fb)
-
-            self.logger.info(
-                f"Trying {len(payload_fallbacks)} payloads (dynamic selection): "
-                f"{payload_fallbacks[:5]}..."
-            )
-
-            for try_payload in payload_fallbacks:
+            if "RPORT" in module_options or hasattr(exploit, "options"):
                 try:
-                    exploit["PAYLOAD"] = try_payload
-                    self.logger.info(f"Set PAYLOAD to {try_payload}")
-                    payload = try_payload  # Update to actually used payload
-                    payload_set_successfully = True
-                    break
-                except Exception as payload_error:
-                    self.logger.debug(f"Payload {try_payload} not compatible: {payload_error}")
-                    continue
+                    exploit["RPORT"] = int(port)
+                except Exception as e:
+                    self.logger.debug(f"Could not set RPORT: {e}")
 
-            if not payload_set_successfully:
-                self.logger.warning(
-                    "No compatible payload found after trying dynamic fallbacks, "
-                    "module may use built-in payload"
-                )
-                payload_supported = False
-
-            # Check if LHOST/LPORT are actually supported by querying module options
-            # This prevents "Unknown datastore option" errors
+            # PAYLOAD SETTING - Only for exploit modules
+            # Auxiliary and post modules don't take payloads
             lhost_lport_supported = False
             lhost = params.get("lhost")
             lport = params.get("lport", 4444)
 
-            # Only try to set LHOST/LPORT if the module actually supports them
-            # Check via module options first
-            if "LHOST" in module_options or self._module_needs_lhost(module_path, payload):
-                if not lhost:
-                    lhost = self._get_local_ip(target)
-                    self.logger.info(f"Auto-detected LHOST: {lhost}")
-                try:
-                    exploit["LHOST"] = lhost
-                    self.logger.info(f"Set LHOST to {lhost}")
-                    lhost_lport_supported = True
-                except Exception as e:
-                    self.logger.debug(f"Could not set LHOST: {e}")
-            else:
-                self.logger.debug(f"Module {module_path} does not require LHOST")
+            if module_type == "exploit":
+                # Try to set payload - the options detection is unreliable
+                # Some modules need payloads even if they don't list PAYLOAD in options
+                payload_supported = True  # Assume supported, catch exceptions
 
-            if "LPORT" in module_options or (lhost_lport_supported and "reverse" in payload.lower()):
-                try:
-                    exploit["LPORT"] = lport
-                    self.logger.info(f"Set LPORT to {lport}")
-                except Exception as e:
-                    self.logger.debug(f"Could not set LPORT: {e}")
+                # Get dynamic fallback payloads from PayloadManager
+                # This queries Metasploit for actual compatible payloads
+                dynamic_fallbacks = self.payload_manager.get_all_fallbacks(module_path)
+
+                # Build payload list: primary payload + dynamic fallbacks
+                payload_fallbacks = [payload]  # Start with selected payload
+                for fb in dynamic_fallbacks:
+                    if fb not in payload_fallbacks:
+                        payload_fallbacks.append(fb)
+
+                self.logger.info(
+                    f"Trying {len(payload_fallbacks)} payloads (dynamic selection): "
+                    f"{payload_fallbacks[:5]}..."
+                )
+
+                for try_payload in payload_fallbacks:
+                    try:
+                        exploit["PAYLOAD"] = try_payload
+                        self.logger.info(f"Set PAYLOAD to {try_payload}")
+                        payload = try_payload  # Update to actually used payload
+                        payload_set_successfully = True
+                        break
+                    except Exception as payload_error:
+                        self.logger.debug(f"Payload {try_payload} not compatible: {payload_error}")
+                        continue
+
+                if not payload_set_successfully:
+                    self.logger.warning(
+                        "No compatible payload found after trying dynamic fallbacks, "
+                        "module may use built-in payload"
+                    )
+                    payload_supported = False
+
+                # Check if LHOST/LPORT are actually supported by querying module options
+                # This prevents "Unknown datastore option" errors
+                # Only try to set LHOST/LPORT if the module actually supports them
+                # Check via module options first
+                if "LHOST" in module_options or self._module_needs_lhost(module_path, payload):
+                    if not lhost:
+                        lhost = self._get_local_ip(target)
+                        self.logger.info(f"Auto-detected LHOST: {lhost}")
+                    try:
+                        exploit["LHOST"] = lhost
+                        self.logger.info(f"Set LHOST to {lhost}")
+                        lhost_lport_supported = True
+                    except Exception as e:
+                        self.logger.debug(f"Could not set LHOST: {e}")
+                else:
+                    self.logger.debug(f"Module {module_path} does not require LHOST")
+
+                if "LPORT" in module_options or (lhost_lport_supported and "reverse" in payload.lower()):
+                    try:
+                        exploit["LPORT"] = lport
+                        self.logger.info(f"Set LPORT to {lport}")
+                    except Exception as e:
+                        self.logger.debug(f"Could not set LPORT: {e}")
 
             # Set ForceExploit for modules that need it (bypass check results)
             # Only set if the module actually supports this option
@@ -1061,30 +1194,30 @@ class MetasploitToolEnhanced(Tool):
                     except Exception as e:
                         self.logger.warning(f"Could not set {option}: {e}")
 
-            self.logger.info(f"Executing exploit: {module_path} against {target}:{port}")
+            self.logger.info(f"Executing {module_type} module: {module_path} against {target}:{port}")
 
             # Create console to capture output
             console = self.client.consoles.console()
 
-            # Execute exploit with output capture via console
-            # IMPORTANT: Always try to set payload via console even if RPC method failed
-            # Some modules only accept payload via console commands
+            # Execute module with output capture via console
             exploit_command = f"use {module_path}\n"
             exploit_command += f"set RHOSTS {target}\n"
             exploit_command += f"set RPORT {port}\n"
 
-            # Include payload in console command
-            exploit_command += f"set PAYLOAD {payload}\n"
-            self.logger.info(f"Console command will set PAYLOAD to {payload}")
+            # Only include payload for exploit modules
+            if module_type == "exploit" and payload != "None":
+                exploit_command += f"set PAYLOAD {payload}\n"
+                self.logger.info(f"Console command will set PAYLOAD to {payload}")
 
-            # Only include LHOST/LPORT if supported to avoid errors
-            if lhost_lport_supported and lhost:
+            # Only include LHOST/LPORT if supported (exploit modules with reverse payloads)
+            if module_type == "exploit" and lhost_lport_supported and lhost:
                 exploit_command += f"set LHOST {lhost}\n"
                 exploit_command += f"set LPORT {lport}\n"
                 self.logger.info(f"Console command will set LHOST={lhost}, LPORT={lport}")
             
             # Add ForceExploit if needed and supported (bypasses exploitability checks)
-            if should_force:
+            # Only applicable to exploit modules
+            if module_type == "exploit" and should_force:
                 exploit_command += "set ForceExploit true\n"
                 self.logger.info("Console command will set ForceExploit=true")
 
@@ -1097,7 +1230,12 @@ class MetasploitToolEnhanced(Tool):
                 if option in params and option in module_options:
                     exploit_command += f"set {option} {params[option]}\n"
 
-            exploit_command += "exploit\n"
+            # Use correct execution command based on module type
+            # - "exploit" for exploit modules (drops shells)
+            # - "run" for auxiliary/post modules (scanners, admin tools)
+            execution_cmd = "exploit" if module_type == "exploit" else "run"
+            exploit_command += f"{execution_cmd}\n"
+            self.logger.info(f"Using execution command: {execution_cmd}")
 
             # Execute command and capture output
             console.write(exploit_command)
@@ -1143,27 +1281,56 @@ class MetasploitToolEnhanced(Tool):
             execution_time = time.time() - start_time
 
             # Analyze exploit output for specific failure patterns
-            failure_analysis = self._analyze_exploit_output(exploit_output, session_count)
+            # Pass module_type to enable auxiliary-specific success detection
+            failure_analysis = self._analyze_exploit_output(
+                exploit_output, session_count, module_type
+            )
 
-            output = f"Exploit executed. Sessions: {session_count}\n"
-            if session_count > 0:
-                output += f"Session IDs: {list(sessions.keys())}\n"
+            # Determine success based on module type
+            # - Exploit modules: success = session established
+            # - Auxiliary/Post modules: success = ran without critical errors OR [+] patterns
+            if module_type == "exploit":
+                execution_success = session_count > 0
+                output = f"Exploit executed. Sessions: {session_count}\n"
+                if session_count > 0:
+                    output += f"Session IDs: {list(sessions.keys())}\n"
+            else:
+                # Auxiliary modules don't create sessions - check for success/error patterns
+                # [+] is the standard Metasploit success indicator for auxiliary modules
+                has_error = any(
+                    pattern in exploit_output.lower()
+                    for pattern in ["error", "failed", "exception"]
+                )
+                # Only consider [-] as error if no [+] is present
+                has_error_indicator = "[-]" in exploit_output and "[+]" not in exploit_output
+                has_success = any(
+                    pattern in exploit_output.lower()
+                    for pattern in ["[+]", "success", "vulnerable", "found", "bypass"]
+                )
+                # Success if we have positive indicators OR no explicit errors
+                execution_success = has_success or (not has_error and not has_error_indicator)
+                output = f"Auxiliary module executed. Type: {module_type}\n"
+                output += f"Sessions created: {session_count}\n"
+                if has_success:
+                    output += "SUCCESS: Auxiliary action completed successfully\n"
 
             # Add detailed execution info for reporting
             output += f"\n=== METASPLOIT EXECUTION DETAILS ===\n"
+            output += f"Module Type: {module_type}\n"
             output += f"Target: {target}:{port}\n"
             output += f"Module: {module_path}\n"
-            output += f"Payload: {payload}\n"
-            output += f"Payload Supported: {payload_supported}\n"
-            output += f"LHOST/LPORT Supported: {lhost_lport_supported}\n"
+            if module_type == "exploit":
+                output += f"Payload: {payload}\n"
+                output += f"Payload Supported: {payload_supported}\n"
+                output += f"LHOST/LPORT Supported: {lhost_lport_supported}\n"
             output += f"Parameters: {params}\n"
             output += f"Commands:\n"
             output += f'  msfconsole -x "use {module_path}"\n'
             output += f"  set RHOSTS {target}\n"
             output += f"  set RPORT {port}\n"
-            if payload_supported:
+            if module_type == "exploit" and payload_supported:
                 output += f"  set PAYLOAD {payload}\n"
-            if lhost_lport_supported:
+            if module_type == "exploit" and lhost_lport_supported:
                 # Reflect actual values used
                 try:
                     val_lhost = exploit["LHOST"]
@@ -1178,20 +1345,21 @@ class MetasploitToolEnhanced(Tool):
                 except Exception:
                     if "lport" in params:
                         output += f"  set LPORT {params['lport']}\n"
-            output += f"  exploit\n"
+            # Use correct execution command in output
+            output += f"  {execution_cmd}\n"
 
-            # Add captured exploit output
-            output += f"\n=== EXPLOIT OUTPUT ===\n"
+            # Add captured module output
+            output += f"\n=== MODULE OUTPUT ===\n"
             output += exploit_output
-            output += f"\n=== FAILURE ANALYSIS ===\n"
+            output += f"\n=== ANALYSIS ===\n"
             output += failure_analysis
 
             commands = [f"use {module_path}", f"set RHOSTS {target}", f"set RPORT {port}"]
 
-            if payload_supported:
+            if module_type == "exploit" and payload_supported:
                 commands.append(f"set PAYLOAD {payload}")
 
-            if lhost_lport_supported:
+            if module_type == "exploit" and lhost_lport_supported:
                 # Reflect the actual LHOST/LPORT used (including auto-detected values)
                 try:
                     val_lhost = exploit["LHOST"]
@@ -1215,20 +1383,28 @@ class MetasploitToolEnhanced(Tool):
             # Add safety bypass commands to the commands list
             commands.extend(safety_console_commands)
 
-            commands.append("exploit")
+            # Use correct execution command
+            commands.append(execution_cmd)
+
+            # Determine error message based on module type
+            if module_type == "exploit":
+                error_msg = None if execution_success else f"No session established. {failure_analysis}"
+            else:
+                error_msg = None if execution_success else f"Auxiliary module reported errors. {failure_analysis}"
 
             return ToolResult(
-                success=session_count > 0,
+                success=execution_success,
                 output=output,
-                error=None if session_count > 0 else f"No session established. {failure_analysis}",
+                error=error_msg,
                 metadata={
                     "execution_time": execution_time,
                     "tool_name": "metasploit_exploit",
+                    "module_type": module_type,
                     "exploit_output": exploit_output,
                     "failure_analysis": failure_analysis,
                     "sessions_established": session_count,
                     "module": module_path,
-                    "payload": payload,
+                    "payload": payload if module_type == "exploit" else "N/A",
                     "target": target,
                     "port": port,
                     "payload_supported": payload_supported,
@@ -1308,8 +1484,10 @@ class MetasploitToolEnhanced(Tool):
         try:
             self._connect()
             if self.client and hasattr(self.client, "modules"):
-                self.client.modules.use("exploit", module_path)
-                return True
+                module_type = self._detect_module_type(module_path)
+                result = self.client.modules.use(module_type, module_path)
+                # Check if module loaded correctly (returns False if invalid)
+                return result is not False and result is not None
             else:
                 self.logger.warning("Cannot check module - client not properly initialized")
                 return False

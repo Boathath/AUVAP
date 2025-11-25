@@ -270,6 +270,7 @@ class ModuleInfoProvider:
         module_path: str,
         target_platform: str = "",
         prefer_bind: bool = True,
+        target_ip: str = "",
     ) -> Optional[str]:
         """
         Get the best compatible payload for a module.
@@ -278,6 +279,7 @@ class ModuleInfoProvider:
             module_path: Module path
             target_platform: Target platform hint (unix, windows, etc.)
             prefer_bind: Prefer bind shells over reverse shells
+            target_ip: Target IP address (used to filter cloud payloads for local targets)
 
         Returns:
             Best payload path or None
@@ -288,11 +290,37 @@ class ModuleInfoProvider:
 
         payloads = info.compatible_payloads
 
+        # Determine if target is a private/local IP (RFC1918)
+        is_private_target = self._is_private_ip(target_ip) if target_ip else True
+
+        # Cloud-specific payload keywords to filter for local targets
+        cloud_keywords = [
+            "aws",
+            "azure",
+            "gcp",
+            "cloud",
+            "instance_connect",
+            "ec2",
+            "lambda",
+            "s3",
+        ]
+
         # Score payloads
         scored = []
         for payload in payloads:
-            score = 0
             payload_lower = payload.lower()
+
+            # Filter out cloud-specific payloads for local/private targets
+            # AWS payloads (like cmd/unix/bind_aws_instance_connect) require AWS
+            # metadata services and will fail on local VMs or non-AWS targets
+            if is_private_target:
+                if any(cloud in payload_lower for cloud in cloud_keywords):
+                    self.logger.debug(
+                        f"Skipping cloud payload '{payload}' for private target"
+                    )
+                    continue
+
+            score = 0
 
             # Platform match
             if target_platform:
@@ -331,6 +359,50 @@ class ModuleInfoProvider:
         scored.sort(key=lambda x: x[1], reverse=True)
 
         return scored[0][0] if scored else None
+
+    def _is_private_ip(self, ip_str: str) -> bool:
+        """
+        Check if an IP address is a private/local address (RFC1918).
+
+        Private IP ranges:
+        - 10.0.0.0/8
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+        - 127.0.0.0/8 (loopback)
+
+        Args:
+            ip_str: IP address string
+
+        Returns:
+            True if private/local, False otherwise
+        """
+        if not ip_str:
+            return True  # Assume private if not specified
+
+        try:
+            parts = ip_str.split(".")
+            if len(parts) != 4:
+                return True  # Invalid format, assume private for safety
+
+            first = int(parts[0])
+            second = int(parts[1])
+
+            # 10.0.0.0/8
+            if first == 10:
+                return True
+            # 172.16.0.0/12 (172.16.x.x - 172.31.x.x)
+            if first == 172 and 16 <= second <= 31:
+                return True
+            # 192.168.0.0/16
+            if first == 192 and second == 168:
+                return True
+            # 127.0.0.0/8 (loopback)
+            if first == 127:
+                return True
+
+            return False
+        except (ValueError, IndexError):
+            return True  # Assume private on parse error
 
     def format_module_info_for_llm(
         self, module_path: str, include_all_options: bool = False

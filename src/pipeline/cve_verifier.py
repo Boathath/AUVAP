@@ -638,10 +638,178 @@ class CVEVerifier:
                 best_payload = self._get_best_payload_for_module(module_path, cve)
                 plan["params"]["payload"] = best_payload
 
+            # Handle missing authentication credentials
+            # If the module requires USERNAME/PASSWORD and they're not provided,
+            # inject default credentials to attempt exploitation
+            plan = self._inject_default_credentials(plan, msf_tool, module_path, cve)
+
         except Exception as e:
             self.logger.warning(f"Parameter validation failed: {e}")
 
         return plan
+
+    def _inject_default_credentials(
+        self, plan: dict, msf_tool: Any, module_path: str, cve: CVECandidate
+    ) -> dict:
+        """
+        Inject default credentials if the module requires authentication but none provided.
+
+        Many database and service exploits require credentials. When the LLM doesn't
+        provide them, we inject common default credentials to increase the chance
+        of successful exploitation in lab environments.
+
+        Args:
+            plan: The exploitation plan
+            msf_tool: Metasploit tool instance
+            module_path: The module path being used
+            cve: CVE candidate with target info
+
+        Returns:
+            Updated plan with credentials if needed
+        """
+        params = plan.get("params", {})
+
+        # Get module info to check required options
+        module_info = None
+        if hasattr(msf_tool, "get_module_info"):
+            try:
+                module_info = msf_tool.get_module_info(module_path)
+            except Exception:
+                pass
+
+        # Also try to get options dict
+        module_options = {}
+        if hasattr(msf_tool, "_get_module_options"):
+            try:
+                module_options = msf_tool._get_module_options(module_path)
+            except Exception:
+                pass
+
+        # Determine required options
+        required_options = []
+        if module_info and hasattr(module_info, "required_options"):
+            required_options = module_info.required_options
+        elif module_options:
+            required_options = [
+                k for k, v in module_options.items()
+                if isinstance(v, dict) and v.get("required", False)
+            ]
+
+        # Check for credential requirements
+        needs_username = any(
+            opt.upper() in ["USERNAME", "USER", "DBUSER", "SMBUser"]
+            for opt in required_options
+        )
+        needs_password = any(
+            opt.upper() in ["PASSWORD", "PASS", "DBPASS", "SMBPass"]
+            for opt in required_options
+        )
+
+        # Check if credentials are already provided (case-insensitive)
+        param_keys_lower = {k.lower() for k in params.keys()}
+        has_username = any(
+            k in param_keys_lower for k in ["username", "user", "dbuser", "smbuser"]
+        )
+        has_password = any(
+            k in param_keys_lower for k in ["password", "pass", "dbpass", "smbpass"]
+        )
+
+        # Service-specific default credentials
+        # These are common defaults found in lab environments and vulnerable systems
+        port_int = int(cve.port) if cve.port else 0
+        service = (cve.service or "").lower()
+        module_lower = module_path.lower()
+
+        default_creds = self._get_default_credentials(port_int, service, module_lower)
+
+        if needs_username and not has_username:
+            # Determine the correct option name from required_options
+            username_opt = "USERNAME"
+            for opt in required_options:
+                if opt.upper() in ["USERNAME", "USER", "DBUSER", "SMBUser"]:
+                    username_opt = opt
+                    break
+            params[username_opt] = default_creds["username"]
+            self.logger.info(
+                f"Injected default {username_opt}='{default_creds['username']}' "
+                f"for module {module_path}"
+            )
+
+        if needs_password and not has_password:
+            # Determine the correct option name from required_options
+            password_opt = "PASSWORD"
+            for opt in required_options:
+                if opt.upper() in ["PASSWORD", "PASS", "DBPASS", "SMBPass"]:
+                    password_opt = opt
+                    break
+            params[password_opt] = default_creds["password"]
+            self.logger.info(
+                f"Injected default {password_opt}='{default_creds['password']}' "
+                f"for module {module_path}"
+            )
+
+        plan["params"] = params
+        return plan
+
+    def _get_default_credentials(
+        self, port: int, service: str, module_path: str
+    ) -> Dict[str, str]:
+        """
+        Get default credentials based on service type.
+
+        These are common default credentials found in lab environments,
+        development setups, and vulnerable systems.
+
+        Args:
+            port: Target port number
+            service: Service name
+            module_path: Module path for additional context
+
+        Returns:
+            Dict with 'username' and 'password' keys
+        """
+        # MySQL defaults (port 3306)
+        if port == 3306 or "mysql" in service or "mysql" in module_path:
+            return {"username": "root", "password": ""}
+
+        # PostgreSQL defaults (port 5432)
+        if port == 5432 or "postgres" in service or "postgres" in module_path:
+            return {"username": "postgres", "password": "postgres"}
+
+        # MSSQL defaults (port 1433)
+        if port == 1433 or "mssql" in service or "mssql" in module_path:
+            return {"username": "sa", "password": ""}
+
+        # FTP defaults (port 21)
+        if port == 21 or "ftp" in service or "ftp" in module_path:
+            return {"username": "anonymous", "password": "anonymous@"}
+
+        # SSH defaults (port 22)
+        if port == 22 or "ssh" in service or "ssh" in module_path:
+            return {"username": "root", "password": "root"}
+
+        # Telnet defaults (port 23)
+        if port == 23 or "telnet" in service or "telnet" in module_path:
+            return {"username": "root", "password": "root"}
+
+        # VNC defaults (ports 5900-5910)
+        if 5900 <= port <= 5910 or "vnc" in service or "vnc" in module_path:
+            return {"username": "", "password": "password"}
+
+        # SMB/Windows defaults (ports 139, 445)
+        if port in [139, 445] or "smb" in service or "smb" in module_path:
+            return {"username": "Administrator", "password": ""}
+
+        # RDP defaults (port 3389)
+        if port == 3389 or "rdp" in service or "rdp" in module_path:
+            return {"username": "Administrator", "password": ""}
+
+        # HTTP basic auth defaults
+        if port in [80, 8080, 443, 8443] or "http" in service:
+            return {"username": "admin", "password": "admin"}
+
+        # Generic fallback
+        return {"username": "root", "password": "root"}
 
     def _generate_recon_plan(
         self, cve: CVECandidate, model_name: Optional[str], compatibility: dict
@@ -956,6 +1124,76 @@ class CVEVerifier:
         evidence: List[str] = []
         pentest_attempted = False
         pentest_failed_reasons = []
+
+        # AUXILIARY MODULE DETECTION AND HANDLING
+        # Auxiliary modules (scanners, admin tools, auth bypass) don't create sessions
+        # but can still successfully "exploit" a vulnerability (e.g., VNC auth bypass)
+        # Detect if this is an auxiliary module output and handle success differently
+        is_auxiliary_module = (
+            "auxiliary module executed" in output_lower
+            or "module type: auxiliary" in output_lower
+            or "auxiliary/" in output_lower
+        )
+
+        if tool_name == "metasploit_exploit" and is_auxiliary_module:
+            # For auxiliary modules, [+] patterns indicate success without session
+            auxiliary_success_patterns = [
+                (r"\[\+\].*bypass", "Authentication bypass successful", 85),
+                (r"\[\+\].*success", "Auxiliary action successful", 80),
+                (r"\[\+\].*vulnerable", "Target confirmed vulnerable", 80),
+                (r"\[\+\].*found", "Vulnerability/resource found", 75),
+                (r"\[\+\].*access", "Access obtained", 80),
+                (r"\[\+\].*login", "Login successful", 80),
+                (r"\[\+\].*authenticated", "Authentication successful", 80),
+                (r"\[\+\].*executed", "Command/action executed", 75),
+                (r"\[\+\].*completed", "Action completed successfully", 75),
+                (r"auxiliary success", "Auxiliary module reported success", 85),
+            ]
+
+            for pattern, desc, confidence in auxiliary_success_patterns:
+                if re.search(pattern, output_lower):
+                    evidence.append(f"Auxiliary success: {desc}")
+                    self.logger.info(
+                        f"Auxiliary module success detected: {desc}"
+                    )
+                    # Extract [+] lines as evidence
+                    success_lines = [
+                        line.strip()
+                        for line in output.split("\n")
+                        if "[+]" in line
+                    ]
+                    for line in success_lines[:3]:
+                        evidence.append(f"  {line}")
+
+                    return {
+                        "matched": True,
+                        "verdict": "CONFIRMED",  # CONFIRMED not EXPLOITED for auxiliary
+                        "confidence": confidence,
+                        "evidence": evidence + [
+                            "Auxiliary module completed successfully (no session expected)"
+                        ],
+                        "pentest_attempted": True,
+                        "pentest_failed_reasons": [],
+                    }
+
+            # Check for auxiliary failure
+            if "[-]" in output and "[+]" not in output:
+                failure_lines = [
+                    line.strip()
+                    for line in output.split("\n")
+                    if "[-]" in line
+                ]
+                return {
+                    "matched": True,
+                    "verdict": "FALSE_POSITIVE",
+                    "confidence": 60,
+                    "evidence": [
+                        "Auxiliary module failed",
+                        *failure_lines[:3],
+                    ],
+                    "pentest_attempted": True,
+                    "pentest_failed_reasons": failure_lines[:3],
+                }
 
         if tool_name == "metasploit_exploit":
             # Check if exploit was actually attempted - COMPREHENSIVE PATTERNS
