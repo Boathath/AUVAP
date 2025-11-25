@@ -213,8 +213,29 @@ class ModuleInfoProvider:
 
         valid_option_names = set(info.options.keys())
 
+        # Reserved keys are tool control parameters that should not be validated
+        # against Metasploit module options. These are used by the pipeline/tool
+        # layer and mapped to appropriate Metasploit options during execution.
+        reserved_keys = {
+            "module",           # Module path - used by tool executor
+            "target",           # Target IP - mapped to RHOSTS
+            "port",             # Target port - mapped to RPORT
+            "payload",          # Payload selection - handled separately
+            "lhost",            # Local host - mapped to LHOST
+            "lport",            # Local port - mapped to LPORT
+            "service",          # Service hint for payload selection
+            "rationale",        # LLM reasoning - not sent to Metasploit
+            "expected_result",  # LLM prediction - not sent to Metasploit
+            "tool",             # Tool name - used by executor
+            "force_exploit",    # ForceExploit flag - mapped to ForceExploit
+        }
+
         # Check for unknown options
         for opt_name in list(provided_options.keys()):
+            # Skip validation for reserved keys - they are handled by the tool layer
+            if opt_name.lower() in {k.lower() for k in reserved_keys}:
+                continue
+
             # Case-insensitive match
             matched = False
             for valid_name in valid_option_names:

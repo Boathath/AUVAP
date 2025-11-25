@@ -597,6 +597,33 @@ class MetasploitToolEnhanced(Tool):
                     f"Using dynamically selected payload instead."
                 )
 
+        # Filter out cloud-specific payloads for local/private IP targets
+        # AWS payloads (like cmd/unix/bind_aws_instance_connect) require AWS
+        # metadata services and will fail on local VMs or non-AWS targets
+        if result.selected_payload:
+            payload_lower = result.selected_payload.lower()
+            cloud_patterns = ["aws", "azure", "gcp", "cloud"]
+            is_cloud_payload = any(pattern in payload_lower for pattern in cloud_patterns)
+
+            if is_cloud_payload:
+                self.logger.warning(
+                    f"Cloud-specific payload '{result.selected_payload}' selected. "
+                    "Reverting to generic payload for local/non-cloud target."
+                )
+                # Select appropriate generic fallback based on payload type
+                if "cmd" in payload_lower or "unix" in payload_lower:
+                    return "cmd/unix/bind_perl"
+                elif "windows" in payload_lower:
+                    return "windows/meterpreter/bind_tcp"
+                elif "linux" in payload_lower:
+                    if "x64" in payload_lower or "64" in payload_lower:
+                        return "linux/x64/meterpreter/bind_tcp"
+                    else:
+                        return "linux/x86/meterpreter/bind_tcp"
+                else:
+                    # Generic fallback
+                    return "cmd/unix/bind_perl"
+
         # Use the dynamically selected payload
         if result.selected_payload:
             self.logger.info(
