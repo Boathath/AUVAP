@@ -129,10 +129,15 @@ class MarkdownReporter:
                 lines.append("- No detailed evidence captured")
             lines.append("")
             
-            # Exploitation Methodology Section
+            # Exploitation Methodology Section - dynamically built based on actual data
             lines.append("#### Exploitation Methodology")
-            if result.get('tool_used') == 'metasploit_exploit':
-                pentest_attempted = result.get('pentest_attempted', False)
+            pentest_attempted = result.get('pentest_attempted', False)
+            tool_used = result.get('tool_used')
+            
+            # Check if methodology exists from cve_verifier
+            existing_methodology = result.get('methodology', {})
+            
+            if tool_used == 'metasploit_exploit':
                 lines.append("**Method:** Metasploit Framework")
                 
                 if pentest_attempted:
@@ -140,7 +145,10 @@ class MarkdownReporter:
                     lines.append("1. Selected appropriate Metasploit exploit module")
                     lines.append("2. Configured exploit parameters for target")
                     lines.append("3. Executed exploit payload")
-                    lines.append("4. ❌ Exploit failed to achieve session/shell access")
+                    if result.get('verdict') == 'EXPLOITED':
+                        lines.append("4. Successfully established session/shell access")
+                    else:
+                        lines.append("4. Exploit failed to achieve session/shell access")
                 else:
                     lines.append("**Process:**")
                     lines.append("1. Selected appropriate Metasploit exploit module")
@@ -148,16 +156,27 @@ class MarkdownReporter:
                     lines.append("3. Did not attempt exploitation")
                     lines.append("4. Confirmed vulnerability exists")
                     
-            elif result.get('tool_used') == 'nmap_scan':
-                lines.append("**Method:** Nmap NSE Script Verification")
-                lines.append("**Process:**")
-                lines.append("1. Ran Nmap with NSE vulnerability scripts")
-                lines.append("2. Analyzed script output for vulnerability indicators")
-                lines.append("3. Confirmed vulnerable service/version")
-                lines.append("4. ⚠️ Nmap does not perform exploitation - detection only")
+            elif tool_used == 'nmap_scan':
+                # Key fix: Handle escalation case where Nmap detected but MSF was used
+                if pentest_attempted:
+                    lines.append("**Method:** Nmap Detection with Metasploit Escalation")
+                    lines.append("**Process:**")
+                    lines.append("1. Ran Nmap with NSE vulnerability scripts")
+                    lines.append("2. Vulnerability indicators detected")
+                    lines.append("3. Escalated to Metasploit for exploitation attempt")
+                    if result.get('verdict') == 'EXPLOITED':
+                        lines.append("4. Successfully established session/shell access")
+                    else:
+                        lines.append("4. Exploit attempted but failed to establish session")
+                else:
+                    lines.append("**Method:** Nmap NSE Script Verification")
+                    lines.append("**Process:**")
+                    lines.append("1. Ran Nmap with NSE vulnerability scripts")
+                    lines.append("2. Analyzed script output for vulnerability indicators")
+                    lines.append("3. Confirmed vulnerable service/version")
+                    lines.append("4. Nmap does not perform exploitation - detection only")
             else:
-                lines.append(f"**Method:** {result.get('tool_used', 'Unknown')}")
-                pentest_attempted = result.get('pentest_attempted', False)
+                lines.append(f"**Method:** {tool_used or 'Unknown'}")
                 if pentest_attempted:
                     lines.append("**Process:** Exploit was attempted but failed")
                 else:

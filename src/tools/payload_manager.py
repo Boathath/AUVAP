@@ -62,6 +62,7 @@ class PayloadManager:
     - Ranks payloads by reliability and preference
     - Provides fallback strategies when queries fail
     - Scalable to new CVEs without code changes
+    - Infers target OS from services/ports for better payload selection
     """
 
     # Payload type preferences (higher = better for pentesting)
@@ -86,9 +87,10 @@ class PayloadManager:
         "interact": 50,  # Simple interaction
     }
 
-    # Platform preferences
+    # Platform preferences - prioritize Unix/Linux for common vulnerable services
+    # Most CTF/lab targets (Metasploitable, DVWA, etc.) are Linux-based
     PLATFORM_RANKS = {
-        "cmd/unix": 100,  # Most compatible for Unix
+        "cmd/unix": 100,  # Most compatible for Unix/Linux targets
         "linux/x64": 95,
         "linux/x86": 90,
         "unix": 85,
@@ -96,9 +98,70 @@ class PayloadManager:
         "java": 75,
         "python": 70,
         "php": 65,
-        "windows/x64": 60,
-        "windows": 55,
-        "generic": 40,
+        "windows/x64": 40,  # Lower priority - use only if confirmed Windows
+        "windows": 35,
+        "generic": 30,
+    }
+
+    # Services that typically indicate a Unix/Linux target
+    UNIX_SERVICE_INDICATORS = {
+        "vsftpd", "proftpd", "pure-ftpd", "wu-ftpd",  # FTP servers
+        "openssh", "dropbear",  # SSH servers
+        "unrealircd", "inspircd", "ngircd",  # IRC servers
+        "apache", "nginx", "lighttpd",  # Web servers
+        "mysql", "mariadb", "postgresql", "postgres",  # DB servers
+        "samba", "smbd", "nmbd",  # Samba (even on SMB ports)
+        "bind", "dnsmasq",  # DNS
+        "postfix", "exim", "sendmail", "dovecot",  # Mail
+        "vnc", "x11vnc", "tightvnc", "tigervnc",  # VNC (usually Linux in labs)
+        "tomcat", "jetty", "jboss", "wildfly",  # Java app servers
+        "distcc", "rsyncd", "nfs",  # Common Linux services
+    }
+
+    # Services that typically indicate a Windows target
+    WINDOWS_SERVICE_INDICATORS = {
+        "microsoft-ds", "netbios-ssn",  # SMB (native Windows)
+        "ms-wbt-server", "rdp",  # RDP
+        "msrpc", "epmap",  # RPC
+        "iis", "microsoft-iis",  # IIS
+        "mssql", "ms-sql",  # SQL Server
+        "exchange",  # Exchange
+    }
+
+    # Port-based OS inference for common vulnerable services
+    PORT_OS_HINTS = {
+        # Unix/Linux-leaning ports (common in CTF/lab environments)
+        21: "unix",    # FTP - vsftpd, proftpd common
+        22: "unix",    # SSH - OpenSSH
+        23: "unix",    # Telnet
+        25: "unix",    # SMTP
+        53: "unix",    # DNS
+        80: "unix",    # HTTP (Apache/Nginx common in labs)
+        111: "unix",   # RPC
+        512: "unix",   # rexec
+        513: "unix",   # rlogin
+        514: "unix",   # rsh
+        1099: "java",  # Java RMI
+        1524: "unix",  # Ingreslock (common backdoor)
+        2049: "unix",  # NFS
+        2121: "unix",  # FTP alternate
+        3306: "unix",  # MySQL
+        3632: "unix",  # distcc
+        5432: "unix",  # PostgreSQL
+        5900: "unix",  # VNC
+        6000: "unix",  # X11
+        6667: "unix",  # IRC
+        6697: "unix",  # IRC SSL
+        8009: "java",  # AJP (Tomcat)
+        8080: "unix",  # HTTP alternate (Tomcat common)
+        8180: "java",  # Tomcat alternate
+        8443: "unix",  # HTTPS alternate
+        # Windows-leaning ports
+        135: "windows",   # MSRPC
+        139: "windows",   # NetBIOS (but Samba exists)
+        445: "windows",   # SMB (but Samba exists)
+        1433: "windows",  # MSSQL
+        3389: "windows",  # RDP
     }
 
     def __init__(self, msf_client=None):
@@ -118,6 +181,84 @@ class PayloadManager:
         self.msf_client = msf_client
         self._payload_cache.clear()
         self._metadata_cache.clear()
+
+    def infer_target_os(
+        self,
+        module_path: str,
+        port: Optional[int] = None,
+        service: Optional[str] = None,
+    ) -> str:
+        """
+        Infer the target operating system from available context.
+
+        Uses multiple signals to determine the most likely target OS:
+        1. Module path keywords (most reliable)
+        2. Service name indicators
+        3. Port-based heuristics
+        4. Default to unix for unknown (safer for CTF/lab environments)
+
+        Args:
+            module_path: Full path to the exploit module
+            port: Target port number (optional)
+            service: Service name/banner (optional)
+
+        Returns:
+            Inferred platform: 'unix', 'windows', 'java', or 'unknown'
+        """
+        module_lower = module_path.lower()
+
+        # 1. Check module path for explicit OS indicators (most reliable)
+        if "/windows/" in module_lower or "win32" in module_lower:
+            return "windows"
+        if "/linux/" in module_lower:
+            return "unix"
+        if "/unix/" in module_lower or "/bsd/" in module_lower:
+            return "unix"
+        if "/osx/" in module_lower or "/apple" in module_lower:
+            return "unix"
+        if "/java/" in module_lower:
+            return "java"
+        if "/android/" in module_lower:
+            return "unix"
+
+        # 2. Check service name for OS indicators
+        if service:
+            service_lower = service.lower()
+            # Check for Windows service indicators
+            for indicator in self.WINDOWS_SERVICE_INDICATORS:
+                if indicator in service_lower:
+                    self.logger.debug(
+                        f"Detected Windows from service indicator: {indicator}"
+                    )
+                    return "windows"
+            # Check for Unix service indicators
+            for indicator in self.UNIX_SERVICE_INDICATORS:
+                if indicator in service_lower:
+                    self.logger.debug(
+                        f"Detected Unix from service indicator: {indicator}"
+                    )
+                    return "unix"
+
+        # 3. Use port-based heuristics
+        if port and port in self.PORT_OS_HINTS:
+            hint = self.PORT_OS_HINTS[port]
+            self.logger.debug(f"Using port-based OS hint for port {port}: {hint}")
+            return hint
+
+        # 4. Check for multi-platform modules (often target Unix in practice)
+        if "/multi/" in module_lower:
+            # Multi-platform modules - default to unix as it's more common in labs
+            # Unless we have Windows-specific keywords
+            if any(w in module_lower for w in ["smb", "rdp", "mssql", "iis"]):
+                return "windows"
+            return "unix"
+
+        # 5. Default to unix for CTF/lab environments
+        # Most vulnerable targets (Metasploitable, DVWA, etc.) are Linux-based
+        self.logger.debug(
+            f"No OS indicators found for {module_path}, defaulting to unix"
+        )
+        return "unix"
 
     def get_module_metadata(self, module_path: str) -> ModuleMetadata:
         """
@@ -395,6 +536,8 @@ class PayloadManager:
         module_path: str,
         target_platform: str = "",
         preferred_type: str = "bind",
+        port: Optional[int] = None,
+        service: Optional[str] = None,
     ) -> PayloadSelectionResult:
         """
         Select the best payload for a module using dynamic detection.
@@ -403,12 +546,15 @@ class PayloadManager:
         1. Query Metasploit for compatible payloads (most reliable)
         2. Query module metadata for platform/arch
         3. Detect platform from payload names
-        4. Fall back to module path inference (last resort)
+        4. Infer OS from service/port context
+        5. Fall back to module path inference (last resort)
 
         Args:
             module_path: Full path to the exploit module
             target_platform: Target platform hint (optional)
             preferred_type: Preferred connection type (bind/reverse)
+            port: Target port for OS inference (optional)
+            service: Target service name for OS inference (optional)
 
         Returns:
             PayloadSelectionResult with selected payload and alternatives
@@ -416,21 +562,35 @@ class PayloadManager:
         detected_platform = target_platform
         detected_arch = ""
 
+        # Use our OS inference if no platform specified
+        if not detected_platform:
+            detected_platform = self.infer_target_os(module_path, port, service)
+            self.logger.info(
+                f"Inferred target OS for {module_path}: {detected_platform} "
+                f"(port={port}, service={service})"
+            )
+
         # Step 1: Get compatible payloads from Metasploit
         compatible = self.get_compatible_payloads(module_path)
 
         if compatible:
             # Step 2: Detect platform from compatible payloads (dynamic)
-            if not detected_platform:
-                detected_platform, detected_arch = self.detect_platform_from_payloads(
-                    compatible
-                )
+            payload_platform, payload_arch = self.detect_platform_from_payloads(
+                compatible
+            )
+
+            # Use detected platform from payloads if we only had inference
+            if detected_platform in ("unix", "unknown") and payload_platform != "unknown":
+                # Filter compatible payloads to prefer our inferred platform
+                # but don't override if Metasploit has strong platform data
+                pass  # Keep using inferred platform for ranking
+
+            if not detected_arch:
+                detected_arch = payload_arch
 
             # Step 3: Also try to get module metadata for additional context
             if self.msf_client:
                 metadata = self.get_module_metadata(module_path)
-                if metadata.platforms and not detected_platform:
-                    detected_platform = metadata.platforms[0]
                 if metadata.architectures and not detected_arch:
                     detected_arch = metadata.architectures[0]
 
@@ -443,6 +603,23 @@ class PayloadManager:
             if preferred_type:
                 ranked = [
                     (score + 30 if preferred_type in p.lower() else score, p)
+                    for score, p in ranked
+                ]
+
+            # Additional boost for matching inferred OS
+            if detected_platform == "unix":
+                ranked = [
+                    (score + 50 if any(u in p.lower() for u in ["unix", "linux", "cmd/unix"]) else score, p)
+                    for score, p in ranked
+                ]
+            elif detected_platform == "windows":
+                ranked = [
+                    (score + 50 if "windows" in p.lower() else score, p)
+                    for score, p in ranked
+                ]
+            elif detected_platform == "java":
+                ranked = [
+                    (score + 50 if "java" in p.lower() else score, p)
                     for score, p in ranked
                 ]
 
@@ -476,7 +653,7 @@ class PayloadManager:
                     f"Inferred from module metadata (platform: {detected_platform})",
                 )
 
-        # Step 5: Last resort - infer from module path
+        # Step 5: Last resort - infer from module path with our OS detection
         return self._infer_payload_from_module(
             module_path, detected_platform, preferred_type
         )

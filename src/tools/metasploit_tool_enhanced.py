@@ -307,19 +307,132 @@ class MetasploitToolEnhanced(Tool):
         ]
         return any(m in module_path.lower() for m in lhost_modules)
 
+    def _module_supports_force_exploit(self, module_options: Dict[str, Any]) -> bool:
+        """
+        Check if module supports the ForceExploit option.
+
+        Only set ForceExploit if the module actually has this option to avoid
+        'Unknown datastore option: ForceExploit' warnings.
+
+        Args:
+            module_options: Dictionary of module options from Metasploit
+
+        Returns:
+            True if module supports ForceExploit, False otherwise
+        """
+        if not module_options:
+            return False
+
+        option_keys = list(module_options.keys()) if isinstance(module_options, dict) else []
+        # Check for ForceExploit option (case-insensitive)
+        return any(opt.lower() == "forceexploit" for opt in option_keys)
+
     def _module_needs_force_exploit(self, module_path: str) -> bool:
-        """Check if module needs ForceExploit to bypass check results"""
-        # Modules that often fail exploitability checks but may still work
-        force_exploit_modules = [
-            "cve_2020_0796",  # SMBGhost
-            "smbghost",
-            "ms17_010",  # EternalBlue variants
-            "eternalblue",
-            "ms08_067",  # Conficker
-            "doublepulsar",
-        ]
+        """Check if module needs ForceExploit to bypass check results.
+
+        Returns True for modules that benefit from bypassing exploitability checks.
+        This is an authorized penetration testing tool. Many exploits fail their
+        exploitability checks but can still succeed (e.g., VNC, SMB, RDP exploits).
+
+        Note: The actual setting of ForceExploit is now guarded by
+        _module_supports_force_exploit() to avoid 'Unknown datastore option' warnings.
+
+        The ForceExploit option bypasses Metasploit's pre-exploitation checks
+        and proceeds with the exploit attempt regardless of check results.
+        """
+        # Always return True - we want to try ForceExploit if supported
+        # The exploitability check often fails for valid targets due to:
+        # - Network conditions
+        # - Service fingerprinting issues
+        # - Check implementation limitations
+        # We want to attempt exploitation regardless of check results
+        return True
+
+    def _should_disable_ssl(self, port: int, module_path: str) -> bool:
+        """
+        Determine if SSL should be explicitly disabled for a target.
+
+        Many services run on standard ports without SSL/TLS encryption.
+        When an exploit attempts SSL on a non-SSL service, it fails with
+        'wrong version number' errors.
+
+        Args:
+            port: Target port number
+            module_path: Exploit module path
+
+        Returns:
+            True if SSL should be explicitly set to false
+        """
         module_lower = module_path.lower()
-        return any(m in module_lower for m in force_exploit_modules)
+
+        # Ports that typically do NOT use SSL
+        non_ssl_ports = {
+            21,     # FTP (plain)
+            22,     # SSH (has its own encryption)
+            23,     # Telnet
+            25,     # SMTP (plain, not SMTPS)
+            53,     # DNS
+            69,     # TFTP
+            80,     # HTTP (plain)
+            110,    # POP3 (plain)
+            111,    # RPC
+            139,    # NetBIOS
+            143,    # IMAP (plain)
+            445,    # SMB
+            512,    # rexec
+            513,    # rlogin
+            514,    # rsh/syslog
+            1099,   # Java RMI
+            1433,   # MSSQL
+            1524,   # Ingreslock
+            2049,   # NFS
+            2121,   # FTP alternate
+            3306,   # MySQL
+            3389,   # RDP (has its own encryption)
+            3632,   # distcc
+            5432,   # PostgreSQL
+            5900,   # VNC (plain)
+            5901,   # VNC :1
+            5902,   # VNC :2
+            6000,   # X11
+            6667,   # IRC (plain)
+            8009,   # AJP
+            8080,   # HTTP alternate
+            8180,   # Tomcat alternate
+        }
+
+        # Ports that typically USE SSL
+        ssl_ports = {
+            443,    # HTTPS
+            465,    # SMTPS
+            636,    # LDAPS
+            989,    # FTPS data
+            990,    # FTPS control
+            993,    # IMAPS
+            995,    # POP3S
+            5901,   # VNC with SSL (varies)
+            6697,   # IRC SSL
+            8443,   # HTTPS alternate
+        }
+
+        # If port is a known SSL port, don't disable
+        if port in ssl_ports:
+            return False
+
+        # If port is a known non-SSL port, disable SSL
+        if port in non_ssl_ports:
+            return True
+
+        # VNC modules often fail with SSL on plain VNC
+        if "vnc" in module_lower and port in range(5900, 5910):
+            return True
+
+        # IRC on standard port without explicit SSL
+        if "irc" in module_lower and port == 6667:
+            return True
+
+        # Default: don't change SSL setting
+        return False
 
     def _get_required_server_options(
         self, module_options: Dict[str, Any], target_ip: str
@@ -432,7 +545,12 @@ class MetasploitToolEnhanced(Tool):
         return console_commands
 
     def _select_payload(
-        self, module_path: str, requested_payload: str = "", target_platform: str = ""
+        self,
+        module_path: str,
+        requested_payload: str = "",
+        target_platform: str = "",
+        port: Optional[int] = None,
+        service: Optional[str] = None,
     ) -> str:
         """
         Select appropriate payload using dynamic Metasploit queries.
@@ -444,6 +562,8 @@ class MetasploitToolEnhanced(Tool):
             module_path: Full path to the exploit module
             requested_payload: User/LLM requested payload (used as preference)
             target_platform: Target platform hint (unix, windows, etc.)
+            port: Target port for OS inference (optional)
+            service: Target service for OS inference (optional)
 
         Returns:
             Selected payload path
@@ -453,6 +573,8 @@ class MetasploitToolEnhanced(Tool):
             module_path=module_path,
             target_platform=target_platform,
             preferred_type="bind",  # Prefer bind shells for lab environments
+            port=port,
+            service=service,
         )
 
         # If user/LLM requested a specific payload, validate it
@@ -580,9 +702,15 @@ class MetasploitToolEnhanced(Tool):
             target = params["target"]
             port = params["port"]
 
-            # Use intelligent payload selection based on module type
+            # Use intelligent payload selection based on module type and target info
             requested_payload = params.get("payload", "generic/shell_bind_tcp")
-            payload = self._select_payload(module_path, requested_payload)
+            service = params.get("service", "")  # Service hint if available
+            payload = self._select_payload(
+                module_path,
+                requested_payload,
+                port=int(port) if port else None,
+                service=service,
+            )
 
             # Load exploit module
             try:
@@ -690,13 +818,21 @@ class MetasploitToolEnhanced(Tool):
                     self.logger.debug(f"Could not set LPORT: {e}")
 
             # Set ForceExploit for modules that need it (bypass check results)
+            # Only set if the module actually supports this option
             force_exploit = params.get("force_exploit", False)
-            if force_exploit or self._module_needs_force_exploit(module_path):
+            force_exploit_supported = self._module_supports_force_exploit(module_options)
+            should_force = (force_exploit or self._module_needs_force_exploit(module_path)) and force_exploit_supported
+
+            if should_force:
                 try:
                     exploit["ForceExploit"] = True
                     self.logger.info("Set ForceExploit to true (bypass check)")
                 except Exception as e:
                     self.logger.debug(f"Could not set ForceExploit: {e}")
+            elif force_exploit or self._module_needs_force_exploit(module_path):
+                self.logger.debug(
+                    f"Module {module_path} does not support ForceExploit option, skipping"
+                )
 
             # Apply safety bypass options dynamically
             # This handles DefangedMode, SafeMode, and other safety features
@@ -722,6 +858,21 @@ class MetasploitToolEnhanced(Tool):
                     safety_console_commands.append(f"set {opt_name} {opt_value}")
                 except Exception as e:
                     self.logger.debug(f"Could not set {opt_name}: {e}")
+
+            # Auto-detect SSL settings to avoid 'wrong version number' errors
+            # Many services (VNC, plain HTTP, IRC, etc.) don't use SSL
+            ssl_disabled = False
+            if "SSL" in module_options and "SSL" not in params:
+                if self._should_disable_ssl(int(port), module_path):
+                    try:
+                        exploit["SSL"] = False
+                        ssl_disabled = True
+                        self.logger.info(
+                            f"Auto-disabled SSL for port {port} (non-SSL service)"
+                        )
+                        safety_console_commands.append("set SSL false")
+                    except Exception as e:
+                        self.logger.debug(f"Could not disable SSL: {e}")
 
             # Set additional options if provided and supported
             additional_options = ["TARGETURI", "HTTPMethod", "SSL", "VHOST", "Proxies"]
@@ -754,8 +905,8 @@ class MetasploitToolEnhanced(Tool):
                 exploit_command += f"set LPORT {lport}\n"
                 self.logger.info(f"Console command will set LHOST={lhost}, LPORT={lport}")
             
-            # Add ForceExploit if needed (bypasses exploitability checks)
-            if force_exploit or self._module_needs_force_exploit(module_path):
+            # Add ForceExploit if needed and supported (bypasses exploitability checks)
+            if should_force:
                 exploit_command += "set ForceExploit true\n"
                 self.logger.info("Console command will set ForceExploit=true")
 

@@ -69,77 +69,37 @@ class JSONReporter:
                             'pentest_result': 'No exploit attempt made - vulnerability check only'
                         }
                 
-                # Add methodology explanation
-                if r.get('tool_used') == 'metasploit_exploit':
-                    if r['verdict'] == 'EXPLOITED':
-                        enhanced_result['methodology'] = {
-                            'method': 'Metasploit Framework - Exploit Succeeded',
-                            'process': [
-                                'Selected appropriate Metasploit exploit module',
-                                'Configured exploit parameters for target',
-                                'Executed exploit payload',
-                                'Successfully established session/shell access'
-                            ],
-                            'exploit_attempt_details': {
-                                'attempted': True,
-                                'succeeded': True,
-                                'failure_reasons': []
-                            }
-                        }
-                    elif pentest_attempted:
-                        enhanced_result['methodology'] = {
-                            'method': 'Metasploit Framework - Exploit Attempted',
-                            'process': [
-                                'Selected appropriate Metasploit exploit module',
-                                'Configured exploit parameters for target',
-                                'Executed exploit payload',
-                                'Exploit failed to achieve session/shell access'
-                            ],
-                            'exploit_attempt_details': {
-                                'attempted': True,
-                                'succeeded': False,
-                                'failure_reasons': pentest_failures
-                            }
-                        }
-                    else:
-                        enhanced_result['methodology'] = {
-                            'method': 'Metasploit Framework - Vulnerability Check Only',
-                            'process': [
-                                'Selected appropriate Metasploit exploit module',
-                                'Ran vulnerability check only',
-                                'Did not attempt exploitation',
-                                'Confirmed vulnerability exists'
-                            ],
-                            'exploit_attempt_details': {
-                                'attempted': False,
-                                'succeeded': False,
-                                'note': 'No exploit attempt was made'
-                            }
-                        }
-                elif r.get('tool_used') == 'nmap_scan':
-                    enhanced_result['methodology'] = {
-                        'method': 'Nmap NSE Script Verification',
-                        'process': [
-                            'Ran Nmap with NSE vulnerability scripts',
-                            'Analyzed script output for vulnerability indicators',
-                            'Confirmed vulnerable service/version',
-                            'Nmap does not perform exploitation - detection only'
-                        ],
-                        'exploit_attempt_details': {
-                            'attempted': False,
-                            'succeeded': False,
-                            'note': 'Nmap is a scanning tool, not an exploitation tool'
-                        }
-                    }
+                # Add methodology explanation - preserve existing or build dynamically
+                # Key fix: Check if methodology already exists from cve_verifier
+                # and respect the actual pentest_attempted status for escalation cases
+                existing_methodology = r.get('methodology')
+                
+                if existing_methodology:
+                    # Preserve existing methodology from cve_verifier but ensure
+                    # exploit_attempt_details reflects actual pentest status
+                    enhanced_result['methodology'] = existing_methodology.copy()
+                    
+                    # Update exploit_attempt_details to match actual pentest data
+                    if 'exploit_attempt_details' in enhanced_result['methodology']:
+                        enhanced_result['methodology']['exploit_attempt_details']['attempted'] = pentest_attempted
+                        enhanced_result['methodology']['exploit_attempt_details']['succeeded'] = r['verdict'] == 'EXPLOITED'
+                        
+                        # Add failure details if pentest was attempted but failed
+                        if pentest_attempted and r['verdict'] != 'EXPLOITED':
+                            enhanced_result['methodology']['exploit_attempt_details']['failure_details'] = pentest_failures
+                            # Update note to reflect escalation
+                            if r.get('tool_used') == 'nmap_scan':
+                                enhanced_result['methodology']['exploit_attempt_details']['note'] = (
+                                    'Escalated to Metasploit after Nmap confirmation'
+                                )
                 else:
-                    enhanced_result['methodology'] = {
-                        'method': r.get('tool_used', 'Unknown'),
-                        'process': ['Tool-specific verification procedure'],
-                        'exploit_attempt_details': {
-                            'attempted': pentest_attempted,
-                            'succeeded': r['verdict'] == 'EXPLOITED'
-                        }
-                    }
+                    # Build methodology from scratch based on tool and pentest status
+                    enhanced_result['methodology'] = self._build_methodology(
+                        r.get('tool_used'),
+                        r['verdict'],
+                        pentest_attempted,
+                        pentest_failures
+                    )
                 
                 # Add verification metrics
                 enhanced_result['verification_metrics'] = {
@@ -191,7 +151,121 @@ class JSONReporter:
                 f'Verified using {tool_used or "unknown tool"}',
                 'Vulnerability could not be confirmed'
             ]
-    
+
+    def _build_methodology(
+        self,
+        tool_used: Optional[str],
+        verdict: str,
+        pentest_attempted: bool,
+        pentest_failures: List[str]
+    ) -> dict:
+        """
+        Build methodology section dynamically based on tool and pentest status.
+        
+        This handles cases where methodology wasn't provided by cve_verifier,
+        ensuring the report accurately reflects what actually happened during
+        verification, including any escalation from detection to exploitation.
+        
+        Args:
+            tool_used: The primary tool used (nmap_scan, metasploit_exploit, etc.)
+            verdict: The verification verdict (EXPLOITED, CONFIRMED, etc.)
+            pentest_attempted: Whether an exploitation attempt was made
+            pentest_failures: List of failure reasons if exploit failed
+            
+        Returns:
+            Methodology dict with method, process, and exploit_attempt_details
+        """
+        if tool_used == 'metasploit_exploit':
+            if verdict == 'EXPLOITED':
+                return {
+                    'method': 'Metasploit Framework - Exploit Succeeded',
+                    'process': [
+                        'Selected appropriate Metasploit exploit module',
+                        'Configured exploit parameters for target',
+                        'Executed exploit payload',
+                        'Successfully established session/shell access'
+                    ],
+                    'exploit_attempt_details': {
+                        'attempted': True,
+                        'succeeded': True,
+                        'failure_details': []
+                    }
+                }
+            elif pentest_attempted:
+                return {
+                    'method': 'Metasploit Framework - Exploit Attempted',
+                    'process': [
+                        'Selected appropriate Metasploit exploit module',
+                        'Configured exploit parameters for target',
+                        'Executed exploit payload',
+                        'Exploit failed to achieve session/shell access'
+                    ],
+                    'exploit_attempt_details': {
+                        'attempted': True,
+                        'succeeded': False,
+                        'failure_details': pentest_failures
+                    }
+                }
+            else:
+                return {
+                    'method': 'Metasploit Framework - Vulnerability Check Only',
+                    'process': [
+                        'Selected appropriate Metasploit exploit module',
+                        'Ran vulnerability check only',
+                        'Did not attempt exploitation',
+                        'Confirmed vulnerability exists'
+                    ],
+                    'exploit_attempt_details': {
+                        'attempted': False,
+                        'succeeded': False,
+                        'note': 'No exploit attempt was made'
+                    }
+                }
+        elif tool_used == 'nmap_scan':
+            # Key fix: Handle escalation case where Nmap detected but MSF was used
+            if pentest_attempted:
+                return {
+                    'method': 'Nmap Detection with Metasploit Escalation',
+                    'process': [
+                        'Ran Nmap with NSE vulnerability scripts',
+                        'Vulnerability indicators detected',
+                        'Escalated to Metasploit for exploitation attempt',
+                        'Exploit attempted but failed to establish session'
+                    ],
+                    'exploit_attempt_details': {
+                        'attempted': True,
+                        'succeeded': verdict == 'EXPLOITED',
+                        'note': 'Escalated to Metasploit after Nmap confirmation',
+                        'failure_details': pentest_failures if verdict != 'EXPLOITED' else []
+                    }
+                }
+            else:
+                return {
+                    'method': 'Nmap NSE Script Verification',
+                    'process': [
+                        'Ran Nmap with NSE vulnerability scripts',
+                        'Analyzed script output for vulnerability indicators',
+                        'Confirmed vulnerable service/version',
+                        'Nmap does not perform exploitation - detection only'
+                    ],
+                    'exploit_attempt_details': {
+                        'attempted': False,
+                        'succeeded': False,
+                        'note': 'Nmap is a scanning tool, not an exploitation tool'
+                    }
+                }
+        else:
+            # Generic fallback for other tools
+            return {
+                'method': tool_used or 'Unknown Verification Method',
+                'process': ['Tool-specific verification procedure'],
+                'exploit_attempt_details': {
+                    'attempted': pentest_attempted,
+                    'succeeded': verdict == 'EXPLOITED',
+                    'failure_details': pentest_failures if pentest_attempted and verdict != 'EXPLOITED' else []
+                }
+            }
+
     def _get_errors(self, results: List[dict]) -> List[dict]:
         """Extract errors with detailed troubleshooting guidance"""
         errors = []
