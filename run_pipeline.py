@@ -27,11 +27,32 @@ def main():
     print(f"📄 Parsing scan file: {scan_file}")
     cves = parser.parse_file(scan_file)
     print(f"✅ Found {len(cves)} CVE candidates")
+
+    # Filter to specific test CVEs for better testing
+    # Include CVEs on different services to test various code paths
+    test_cve_ids = [
+        "CVE-2016-6662",  # MySQL - auxiliary module (should work)
+        "CVE-2011-2523",  # FTP vsftpd backdoor
+        "CVE-2017-0144",  # EternalBlue SMB
+        "CVE-2010-2075",  # UnrealIRCd backdoor
+        "CVE-2019-9193",  # PostgreSQL
+    ]
+    
+    # Filter CVEs to just our test set
+    filtered_cves = [c for c in cves if c.cve_id in test_cve_ids]
+    
+    # If no matches, fall back to first 5
+    if not filtered_cves:
+        print("⚠️  Test CVEs not found, using first 5")
+        filtered_cves = cves[:5]
+    else:
+        print(f"🎯 Testing {len(filtered_cves)} specific CVEs: {[c.cve_id for c in filtered_cves]}")
     
     # Initialize pipeline
+    # Use local Ollama model to avoid API key issues
     pipeline = PentestPipeline(
         config_manager=config_manager,
-        model_name=None,
+        model_name="foundation-sec-Q6:latest",  # Use local Ollama model
         dry_run=False,  # Real exploitation mode
         use_rag=True
     )
@@ -39,9 +60,9 @@ def main():
     # Execute pipeline
     print("🔍 Executing verification pipeline...")
     results = pipeline.execute(
-        cves=cves,
+        cves=filtered_cves,
         force=True,  # Bypass safety checks for real testing
-        max_cves=5  # Limit for demo
+        max_cves=len(filtered_cves)  # Test all filtered CVEs
     )
     
     # Generate summary for report

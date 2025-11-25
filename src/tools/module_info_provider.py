@@ -156,8 +156,60 @@ class ModuleInfoProvider:
             # Determine module type
             module_type = self._get_module_type(module_path)
 
+            # Check if module exists first via RPC call
+            # This prevents pymetasploit3 from raising TypeError on invalid modules
+            try:
+                info_check = self.msf_client.call(
+                    "module.info", [module_type, module_path]
+                )
+                if isinstance(info_check, dict) and info_check.get("error"):
+                    self.logger.warning(
+                        f"Module {module_path} not found: {info_check.get('error_message', 'Unknown error')}"
+                    )
+                    return ModuleInfo(
+                        name=module_path.split("/")[-1],
+                        full_path=module_path,
+                        description="",
+                        rank="unknown",
+                        platforms=[],
+                        architectures=[],
+                        targets=[],
+                        default_target=0,
+                        options={},
+                        required_options=[],
+                        compatible_payloads=[],
+                        references=[],
+                        authors=[],
+                        is_available=False,
+                        error_message=f"Module {module_path} not found in Metasploit",
+                    )
+            except Exception as check_err:
+                self.logger.debug(f"Module existence check failed: {check_err}")
+
             # Load the module
             module = self.msf_client.modules.use(module_type, module_path)
+
+            # Check if module loaded successfully
+            # pymetasploit3 returns False/None for invalid modules
+            if module is False or module is None:
+                self.logger.warning(f"Module {module_path} does not exist or failed to load")
+                return ModuleInfo(
+                    name=module_path.split("/")[-1],
+                    full_path=module_path,
+                    description="",
+                    rank="unknown",
+                    platforms=[],
+                    architectures=[],
+                    targets=[],
+                    default_target=0,
+                    options={},
+                    required_options=[],
+                    compatible_payloads=[],
+                    references=[],
+                    authors=[],
+                    is_available=False,
+                    error_message=f"Module {module_path} not found in Metasploit",
+                )
 
             # Get module info
             info = self._extract_module_info(module, module_path, module_type)

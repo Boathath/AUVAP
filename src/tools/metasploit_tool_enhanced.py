@@ -152,7 +152,26 @@ class MetasploitToolEnhanced(Tool):
                 return {}
 
             module_type = self._detect_module_type(module_path)
+
+            # Check if module exists first via RPC call
+            # This prevents pymetasploit3 from raising TypeError on invalid modules
+            try:
+                info_check = self.client.call("module.info", [module_type, module_path])
+                if isinstance(info_check, dict) and info_check.get("error"):
+                    self.logger.warning(
+                        f"Module {module_path} not found: {info_check.get('error_message', 'Unknown')}"
+                    )
+                    return {}
+            except Exception as check_err:
+                self.logger.debug(f"Module existence check failed: {check_err}")
+
             exploit = self.client.modules.use(module_type, module_path)
+
+            # Check if module loaded successfully
+            # pymetasploit3 returns False/None for invalid modules
+            if exploit is False or exploit is None:
+                self.logger.warning(f"Module {module_path} does not exist or failed to load")
+                return {}
 
             # Handle different pymetasploit3 versions
             if hasattr(exploit, "options"):
@@ -1002,6 +1021,24 @@ class MetasploitToolEnhanced(Tool):
                 )
 
             # Load module with CORRECT type (exploit, auxiliary, or post)
+            # First check if module exists via RPC to avoid pymetasploit3 TypeError
+            try:
+                info_check = self.client.call("module.info", [module_type, module_path])
+                if isinstance(info_check, dict) and info_check.get("error"):
+                    return ToolResult(
+                        success=False,
+                        output="",
+                        error=f"Metasploit module '{module_path}' does not exist. "
+                              f"Error: {info_check.get('error_message', 'Invalid Module')}",
+                        metadata={
+                            "execution_time": time.time() - start_time,
+                            "tool_name": "metasploit_exploit",
+                            "module_type": module_type,
+                        },
+                    )
+            except Exception as check_err:
+                self.logger.debug(f"Module existence check failed: {check_err}")
+
             try:
                 msf_module = self.client.modules.use(module_type, module_path)
                 # Check if module loaded correctly (returns False if invalid)
