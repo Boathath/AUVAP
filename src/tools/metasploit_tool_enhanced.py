@@ -1233,6 +1233,24 @@ class MetasploitToolEnhanced(Tool):
 
             self.logger.info(f"Executing {module_type} module: {module_path} against {target}:{port}")
 
+            # Record session count BEFORE exploit execution
+            # This is critical to accurately count NEW sessions created by THIS exploit
+            # BUG FIX: Add robust error handling for session list retrieval
+            try:
+                sessions_before = self.client.sessions.list
+                if sessions_before is None:
+                    self.logger.warning("sessions.list returned None before exploit - treating as empty")
+                    session_ids_before = set()
+                elif isinstance(sessions_before, dict):
+                    session_ids_before = set(sessions_before.keys())
+                    self.logger.info(f"BEFORE EXPLOIT: {len(session_ids_before)} existing session(s): {list(session_ids_before)}")
+                else:
+                    self.logger.error(f"Unexpected sessions type: {type(sessions_before)} - treating as empty")
+                    session_ids_before = set()
+            except Exception as e:
+                self.logger.error(f"Failed to get sessions before exploit: {e} - treating as empty")
+                session_ids_before = set()
+
             # Create console to capture output
             console = self.client.consoles.console()
 
@@ -1311,26 +1329,63 @@ class MetasploitToolEnhanced(Tool):
                 f"Captured exploit output ({len(exploit_output)} chars): {exploit_output[:500]}"
             )
 
-            # Check for sessions
-            sessions = self.client.sessions.list
-            session_count = len(sessions)
+            # Check for NEW sessions created by THIS exploit
+            # Compare sessions after exploit to sessions before
+            # BUG FIX: Add robust error handling and detailed logging
+            try:
+                sessions_after = self.client.sessions.list
+                if sessions_after is None:
+                    self.logger.warning("sessions.list returned None after exploit - treating as empty")
+                    session_ids_after = set()
+                elif isinstance(sessions_after, dict):
+                    session_ids_after = set(sessions_after.keys())
+                    self.logger.info(f"AFTER EXPLOIT: {len(session_ids_after)} total session(s): {list(session_ids_after)}")
+                else:
+                    self.logger.error(f"Unexpected sessions type after exploit: {type(sessions_after)} - treating as empty")
+                    session_ids_after = set()
+            except Exception as e:
+                self.logger.error(f"Failed to get sessions after exploit: {e} - treating as empty")
+                session_ids_after = set()
+            
+            # Calculate NEW sessions (not existing ones)
+            new_session_ids = session_ids_after - session_ids_before
+            new_session_count = len(new_session_ids)
+            total_session_count = len(session_ids_after)
+            
+            # CRITICAL LOGGING: Report actual new sessions vs total
+            self.logger.info(
+                f"SESSION ANALYSIS: Total={total_session_count}, "
+                f"Before={len(session_ids_before)}, "
+                f"New={new_session_count}"
+            )
+            
+            if new_session_count > 0:
+                self.logger.info(f"SUCCESS: Created {new_session_count} NEW SESSION(S): {list(new_session_ids)}")
+            elif total_session_count > 0:
+                self.logger.warning(
+                    f"No new sessions created by this exploit. "
+                    f"{total_session_count} existing session(s) from previous exploits remain open."
+                )
+            else:
+                self.logger.info("No sessions exist (before or after exploit)")
 
             execution_time = time.time() - start_time
 
             # Analyze exploit output for specific failure patterns
             # Pass module_type to enable auxiliary-specific success detection
+            # IMPORTANT: Use new_session_count (sessions created by THIS exploit), not total
             failure_analysis = self._analyze_exploit_output(
-                exploit_output, session_count, module_type
+                exploit_output, new_session_count, module_type
             )
 
             # Determine success based on module type
-            # - Exploit modules: success = session established
+            # - Exploit modules: success = NEW session established by THIS exploit
             # - Auxiliary/Post modules: success = ran without critical errors OR [+] patterns
             if module_type == "exploit":
-                execution_success = session_count > 0
-                output = f"Exploit executed. Sessions: {session_count}\n"
-                if session_count > 0:
-                    output += f"Session IDs: {list(sessions.keys())}\n"
+                execution_success = new_session_count > 0
+                output = f"Exploit executed. New sessions: {new_session_count} (total: {total_session_count})\n"
+                if new_session_count > 0:
+                    output += f"New session IDs: {list(new_session_ids)}\n"
             else:
                 # Auxiliary modules don't create sessions - check for success/error patterns
                 # [+] is the standard Metasploit success indicator for auxiliary modules
@@ -1347,7 +1402,7 @@ class MetasploitToolEnhanced(Tool):
                 # Success if we have positive indicators OR no explicit errors
                 execution_success = has_success or (not has_error and not has_error_indicator)
                 output = f"Auxiliary module executed. Type: {module_type}\n"
-                output += f"Sessions created: {session_count}\n"
+                output += f"Sessions created by this module: {new_session_count}\n"
                 if has_success:
                     output += "SUCCESS: Auxiliary action completed successfully\n"
 
@@ -1439,7 +1494,9 @@ class MetasploitToolEnhanced(Tool):
                     "module_type": module_type,
                     "exploit_output": exploit_output,
                     "failure_analysis": failure_analysis,
-                    "sessions_established": session_count,
+                    "new_sessions_created": new_session_count,
+                    "new_session_ids": list(new_session_ids),
+                    "total_sessions": total_session_count,
                     "module": module_path,
                     "payload": payload if module_type == "exploit" else "N/A",
                     "target": target,

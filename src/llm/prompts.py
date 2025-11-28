@@ -1,11 +1,55 @@
 """
 Prompt templates for LLM interactions.
+
+Includes both standard prompts and Chain of Thought (CoT) enhanced versions
+for improved reasoning and decision quality.
 """
 
 import json
 from typing import List, Optional, Dict
 
 from src.models.cve_candidate import CVECandidate
+
+
+# ==========================================================================
+# CHAIN OF THOUGHT PROMPT HELPERS
+# ==========================================================================
+
+COT_SYSTEM_PROMPT = """You are an expert penetration testing assistant with strong analytical skills.
+
+When solving problems, think through them step by step before giving your answer. Show your reasoning process - this helps catch errors and leads to better decisions.
+
+FORMAT YOUR RESPONSE:
+<thinking>
+[Your step-by-step reasoning - analyze the problem, consider options, work through the logic]
+</thinking>
+
+<answer>
+[Your final answer in the requested format]
+</answer>
+
+<confidence>
+[0-100 score with brief justification for your confidence level]
+</confidence>
+
+Be thorough in your thinking but concise in your final answer."""
+
+
+COT_TRIGGER = """
+
+Think through this problem step by step before providing your answer.
+
+<thinking>
+[Your reasoning process]
+</thinking>
+
+<answer>
+[Your final answer in the requested format]
+</answer>
+
+<confidence>
+[0-100 confidence score with brief justification]
+</confidence>"""
 
 
 class PromptTemplates:
@@ -841,6 +885,294 @@ RESPOND WITH VALID JSON ONLY:
 
 EXPLOIT NOW - JSON ONLY:
 """
+
+    # ==========================================================================
+    # CHAIN OF THOUGHT ENHANCED PROMPTS
+    # ==========================================================================
+
+    @staticmethod
+    def plan_exploitation_cot(
+        cve: CVECandidate,
+        available_modules: Optional[List[Dict]] = None,
+        recon_results: str = "",
+    ) -> str:
+        """
+        Generate CoT-enhanced exploitation planning prompt.
+
+        Uses step-by-step reasoning to improve module selection accuracy.
+        """
+        # Get service requirements
+        cve_req = PromptTemplates.get_cve_requirements(cve.cve_id)
+        port_info = PromptTemplates.get_service_info(cve.port)
+
+        service_context = f"""
+PORT ANALYSIS:
+- Target Port: {cve.port}
+- Expected Service: {port_info.get('service', 'unknown')}
+- Common Protocols: {', '.join(port_info.get('protocols', ['unknown']))}
+"""
+
+        if cve_req:
+            service_context += f"""
+CVE REQUIREMENTS FOR {cve.cve_id}:
+- Required Services: {', '.join(cve_req.get('required_services', []))}
+- Required Ports: {cve_req.get('required_ports', [])}
+- Exploit Type: {cve_req.get('exploit_type', 'unknown')}
+"""
+            if cve_req.get('note'):
+                service_context += f"- IMPORTANT: {cve_req['note']}\n"
+
+        # Build module list
+        module_context = ""
+        if available_modules:
+            module_context = "AVAILABLE EXPLOIT MODULES:\n"
+            for mod in available_modules[:10]:
+                mod_name = mod.get('name', mod.get('fullname', 'unknown'))
+                mod_desc = mod.get('description', 'No description')[:100]
+                module_context += f"  - {mod_name}: {mod_desc}\n"
+
+        recon_context = ""
+        if recon_results:
+            recon_context = f"""
+RECONNAISSANCE RESULTS:
+{recon_results}
+"""
+
+        return f"""EXPLOITATION PLANNING WITH CHAIN OF THOUGHT REASONING
+
+TARGET INFORMATION:
+- CVE: {cve.cve_id}
+- IP: {cve.target}
+- Port: {cve.port}
+- Service: {cve.service} {cve.version or ''}
+- OS: {cve.os_info or 'Unknown'}
+- CVSS: {cve.cvss_score or 'N/A'}
+- Description: {cve.description or 'No description'}
+
+{service_context}
+{module_context}
+{recon_context}
+
+REQUIRED OUTPUT FORMAT (JSON):
+{{
+  "tool": "metasploit_exploit",
+  "params": {{
+    "module": "exact/module/path",
+    "target": "{cve.target}",
+    "port": {cve.port},
+    "payload": "appropriate/payload",
+    "lport": 4444
+  }},
+  "rationale": "reasoning summary",
+  "expected_result": "expected outcome"
+}}
+
+Think through this exploitation planning problem step by step. Consider: Does this CVE apply to the detected service? Which module is the best match? What payload should be used for the target OS? What parameters are required? How confident are you in this plan?
+
+<thinking>
+[Your reasoning process - analyze the target, evaluate module options, consider payload selection, assess risks]
+</thinking>
+
+<answer>
+[Provide the JSON object here]
+</answer>
+
+<confidence>
+[0-100 score with brief justification]
+</confidence>
+"""
+
+    @staticmethod
+    def evaluate_result_cot(
+        cve: CVECandidate,
+        tool_name: str,
+        tool_output: str,
+        expected_result: str,
+    ) -> str:
+        """
+        Generate CoT-enhanced result evaluation prompt.
+
+        Uses structured reasoning to accurately classify exploitation results.
+        """
+        # Truncate long outputs
+        truncated_output = tool_output[:4000] + "..." if len(tool_output) > 4000 else tool_output
+
+        return f"""EXPLOITATION RESULT EVALUATION WITH CHAIN OF THOUGHT REASONING
+
+TARGET: {cve.get_target_string()}
+CVE: {cve.cve_id}
+SERVICE: {cve.service} {cve.version or ''}
+
+TOOL USED: {tool_name}
+EXPECTED RESULT: {expected_result}
+
+TOOL OUTPUT:
+{truncated_output}
+
+VERDICT CLASSIFICATIONS:
+- COMPROMISED: Full system access achieved (root/SYSTEM shell, meterpreter session)
+- EXPLOITED: RCE achieved but possibly limited privileges
+- CONFIRMED: Vulnerability detected but not exploited
+- FALSE_POSITIVE: Target not vulnerable or patched
+- INCONCLUSIVE: Unable to determine status
+
+REQUIRED OUTPUT FORMAT (JSON):
+{{
+  "verdict": "VERDICT",
+  "confidence": 0-100,
+  "evidence": ["specific evidence from output"],
+  "access_level": "NONE|USER|ROOT|SYSTEM|ADMIN",
+  "persistence": "NONE|SHELL|METERPRETER|BACKDOOR"
+}}
+
+Carefully analyze the tool output. Look for session indicators, shell prompts, success/failure messages, and error conditions. Determine what actually happened and how confident you are in your assessment.
+
+<thinking>
+[Your analysis - what do you observe in the output? what does it indicate? what is your verdict and why?]
+</thinking>
+
+<answer>
+[Provide the JSON object here]
+</answer>
+
+<confidence>
+[0-100 score with justification based on evidence clarity]
+</confidence>
+"""
+
+    @staticmethod
+    def evaluate_reconnaissance_cot(
+        cve: CVECandidate,
+        tool_output: str,
+    ) -> str:
+        """
+        Generate CoT-enhanced reconnaissance evaluation prompt.
+
+        Analyzes scan results to determine service compatibility with CVE.
+        """
+        cve_req = PromptTemplates.get_cve_requirements(cve.cve_id)
+        port_info = PromptTemplates.get_service_info(cve.port)
+
+        requirements_context = ""
+        if cve_req:
+            requirements_context = f"""
+CVE {cve.cve_id} EXPLOITATION REQUIREMENTS:
+- Required Services: {', '.join(cve_req.get('required_services', []))}
+- Expected Ports: {cve_req.get('required_ports', [])}
+- Vulnerability Type: {cve_req.get('exploit_type', 'unknown')}
+- Available Modules: {', '.join(cve_req.get('modules', []))}
+"""
+            if cve_req.get('note'):
+                requirements_context += f"- CRITICAL NOTE: {cve_req['note']}\n"
+
+        truncated_output = tool_output[:4000] + "..." if len(tool_output) > 4000 else tool_output
+
+        return f"""RECONNAISSANCE ANALYSIS WITH CHAIN OF THOUGHT REASONING
+
+TARGET: {cve.get_target_string()}
+CVE: {cve.cve_id}
+REPORTED SERVICE: {cve.service} {cve.version or ''}
+EXPECTED SERVICE ON PORT {cve.port}: {port_info.get('service', 'unknown')}
+
+{requirements_context}
+
+SCAN OUTPUT:
+{truncated_output}
+
+REQUIRED OUTPUT FORMAT (JSON):
+{{
+  "detected_service": "actual service name from scan",
+  "service_version": "detected version",
+  "service_match": "YES|NO|PARTIAL|UNKNOWN",
+  "proceed_to_exploit": "YES|NO|NEED_MORE_INFO",
+  "recommended_action": "EXPLOIT|RECON|ALTERNATIVE|ABORT",
+  "recommended_module": "module path if EXPLOIT, or null",
+  "mismatch_reason": "explanation if service doesn't match",
+  "evidence": ["service fingerprint", "version detection"],
+  "confidence": 0-100
+}}
+
+Analyze the scan output to identify the actual service running. Determine if {cve.cve_id} applies to this service and version. Consider whether to proceed with exploitation, gather more information, or abort.
+
+<thinking>
+[Your analysis - what service is detected? does the CVE apply? what should we do next?]
+</thinking>
+
+<answer>
+[Provide the JSON object here]
+</answer>
+
+<confidence>
+[0-100 score based on evidence quality]
+</confidence>
+"""
+
+    @staticmethod
+    def generate_report_cot(results: List[dict]) -> str:
+        """
+        Generate CoT-enhanced report generation prompt.
+
+        Uses structured reasoning to produce comprehensive assessment.
+        """
+        results_json = json.dumps(results, indent=2)
+
+        return f"""PENETRATION TEST REPORT GENERATION WITH CHAIN OF THOUGHT REASONING
+
+TEST RESULTS DATA:
+{results_json}
+
+Analyze the test results and generate a comprehensive penetration testing report. Consider the severity of findings, which systems were compromised, what attack patterns were successful, and what remediation steps are needed.
+
+<thinking>
+[Your analysis of the results - what were the key findings? what patterns do you see? what are the priorities?]
+</thinking>
+
+GENERATE A PROFESSIONAL REPORT WITH THESE SECTIONS:
+
+1. EXECUTIVE SUMMARY
+   - Overall findings count
+   - Critical risk assessment
+   - Key recommendations
+
+2. COMPROMISED SYSTEMS (CRITICAL)
+   - For each COMPROMISED/EXPLOITED finding:
+     - CVE ID and severity
+     - Target and access achieved
+     - Attack path used
+     - Business impact
+
+3. CONFIRMED VULNERABILITIES
+   - Vulnerabilities detected but not exploited
+   - Potential risk if exploited
+   - Recommended patches
+
+4. FALSE POSITIVES
+   - Scanner false positives identified
+   - Reason for false positive determination
+
+5. TECHNICAL DETAILS
+   - Tools and modules used
+   - Success/failure rates
+   - Timeline of testing
+
+6. REMEDIATION PRIORITIES
+   - Immediate actions required
+   - Short-term fixes
+   - Long-term improvements
+
+Format as professional markdown with clear sections and bullet points.
+"""
+
+    @staticmethod
+    def get_cot_system_prompt() -> str:
+        """Get the CoT-enabled system prompt."""
+        return COT_SYSTEM_PROMPT
+
+    @staticmethod
+    def wrap_prompt_with_cot(prompt: str) -> str:
+        """Add CoT reasoning instructions to any prompt."""
+        return prompt + COT_TRIGGER
+
 
     @staticmethod
     def summarize_session(session_summary: dict) -> str:

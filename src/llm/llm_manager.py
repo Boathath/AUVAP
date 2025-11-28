@@ -16,12 +16,13 @@ Features:
 - JSON response parsing
 - Custom headers and parameters
 - Rate limiting and retry logic
+- Chain of Thought (CoT) reasoning support
 """
 
 import json
 import os
 import re
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 try:
     from litellm import acompletion, completion
@@ -796,10 +797,207 @@ class LLMManager:
 
         raise RuntimeError(f"All models failed. Tried: {', '.join(models_to_try)}")
 
-    def suggest_nse_scripts_for_cve(self, cve_id: str, service: str, port: str, version: str = None) -> List[str]:
+    def suggest_nse_scripts_for_cve(
+        self, cve_id: str, service: str, port: str, version: Optional[str] = None
+    ) -> List[str]:
         """Suggest NSE scripts using NSE integration."""
-        return NSEIntegration.suggest_nse_scripts_for_cve(cve_id, service, port, version)
+        return NSEIntegration.suggest_nse_scripts_for_cve(cve_id, service, port, version or "")
     
-    def generate_nse_scan_command(self, cve_id: str, target: str, port: str, service: str, version: str = None) -> Dict[str, Any]:
+    def generate_nse_scan_command(
+        self, cve_id: str, target: str, port: str, service: str, version: Optional[str] = None
+    ) -> Dict[str, Any]:
         """Generate NSE scan command using NSE integration."""
-        return NSEIntegration.generate_nse_scan_command(cve_id, target, port, service, version)
+        return NSEIntegration.generate_nse_scan_command(cve_id, target, port, service, version or "")
+
+    # ==========================================================================
+    # CHAIN OF THOUGHT (CoT) REASONING METHODS
+    # ==========================================================================
+
+    def call_with_cot(
+        self,
+        prompt: str,
+        system_prompt: Optional[str] = None,
+        model: Optional[str] = None,
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+        json_mode: bool = False,
+        **kwargs,
+    ) -> Tuple[str, Dict[str, Any]]:
+        """
+        Call LLM with Chain of Thought reasoning enabled.
+
+        Wraps the prompt with CoT instructions and parses the structured response.
+
+        Args:
+            prompt: User prompt
+            system_prompt: Optional system prompt (defaults to CoT system prompt)
+            model: Specific model to use
+            temperature: Temperature override
+            max_tokens: Max tokens override
+            json_mode: Request JSON response
+            **kwargs: Additional LiteLLM parameters
+
+        Returns:
+            Tuple of (extracted answer, full parsed CoT result dict)
+        """
+        # Import here to avoid circular imports
+        from src.llm.chain_of_thought import (
+            ChainOfThoughtParser,
+            ChainOfThoughtPrompts,
+            ReasoningStrategy,
+        )
+
+        # Wrap prompt with CoT instructions
+        cot_prompt = ChainOfThoughtPrompts.wrap_with_cot(prompt, ReasoningStrategy.ZERO_SHOT_COT)
+
+        # Use CoT system prompt if not provided
+        if system_prompt is None:
+            system_prompt = ChainOfThoughtPrompts.get_cot_system_prompt()
+
+        # Call LLM
+        response = self.call(
+            prompt=cot_prompt,
+            system_prompt=system_prompt,
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            json_mode=False,  # CoT responses are structured but not pure JSON
+            **kwargs,
+        )
+
+        # Parse the CoT response
+        chain = ChainOfThoughtParser.parse_response(response, ReasoningStrategy.ZERO_SHOT_COT)
+
+        # Build result dict
+        result = {
+            "raw_response": response,
+            "thinking": chain.metadata.get("thinking", ""),
+            "answer": chain.final_answer or "",
+            "confidence": chain.final_confidence,
+            "confidence_reasoning": chain.metadata.get("confidence_reasoning", ""),
+            "steps": [s.to_dict() for s in chain.steps],
+        }
+
+        # Extract answer (or full response if no answer section found)
+        answer = chain.final_answer if chain.final_answer else response
+
+        return answer, result
+
+    def call_with_cot_json(
+        self,
+        prompt: str,
+        system_prompt: Optional[str] = None,
+        model: Optional[str] = None,
+        **kwargs,
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        """
+        Call LLM with CoT reasoning and extract JSON from the answer.
+
+        Args:
+            prompt: User prompt
+            system_prompt: Optional system prompt
+            model: Specific model to use
+            **kwargs: Additional parameters
+
+        Returns:
+            Tuple of (parsed JSON dict, full CoT result dict)
+        """
+        from src.llm.chain_of_thought import ChainOfThoughtParser, ReasoningChain, ReasoningStrategy
+
+        answer, cot_result = self.call_with_cot(
+            prompt=prompt,
+            system_prompt=system_prompt,
+            model=model,
+            **kwargs,
+        )
+
+        # Create a minimal chain for JSON extraction
+        chain = ReasoningChain(strategy=ReasoningStrategy.ZERO_SHOT_COT)
+        chain.final_answer = answer
+
+        # Try to extract JSON from the answer
+        json_result = ChainOfThoughtParser.extract_json_from_answer(chain)
+
+        if json_result is None:
+            # Fallback: try to parse the raw answer as JSON
+            try:
+                json_result = self.parse_json_response(answer)
+            except (ValueError, json.JSONDecodeError):
+                json_result = {}
+                logger.warning("Could not extract JSON from CoT answer")
+
+        return json_result, cot_result
+
+    def call_with_cot_rag(
+        self,
+        prompt: str,
+        cve_id: str,
+        system_prompt: Optional[str] = None,
+        model: Optional[str] = None,
+        rag_manager: Optional["RAGManager"] = None,
+        **kwargs,
+    ) -> Tuple[str, Dict[str, Any]]:
+        """
+        Call LLM with both CoT reasoning and RAG context.
+
+        Combines Chain of Thought for better reasoning with RAG for relevant context.
+
+        Args:
+            prompt: User prompt
+            cve_id: CVE ID for context filtering
+            system_prompt: Optional system prompt
+            model: Specific model to use
+            rag_manager: Optional RAG manager override
+            **kwargs: Additional parameters
+
+        Returns:
+            Tuple of (extracted answer, full CoT result dict)
+        """
+        manager = rag_manager or self.rag_manager
+
+        # Get RAG context if available
+        if self.use_rag and manager:
+            logger.debug("Retrieving RAG context for CoT call...")
+            context_str = manager.get_relevant_context(
+                query=prompt, cve_id=cve_id, n_results=self.config.get("rag_context_k", 5)
+            )
+
+            # Augment prompt with context
+            augmented_prompt = f"""# Relevant Context from Previous Analysis:
+{context_str}
+
+# Current Analysis Task:
+{prompt}
+"""
+        else:
+            augmented_prompt = prompt
+
+        # Call with CoT
+        answer, cot_result = self.call_with_cot(
+            prompt=augmented_prompt,
+            system_prompt=system_prompt,
+            model=model,
+            **kwargs,
+        )
+
+        # Log to RAG
+        if manager:
+            manager.add_llm_call(
+                cve_id=cve_id,
+                prompt=prompt,
+                response=answer,
+                model=model or self.default_model,
+            )
+
+        return answer, cot_result
+
+    def get_cot_reasoner(self) -> "ChainOfThoughtReasoner":
+        """
+        Get a ChainOfThoughtReasoner instance configured for this LLMManager.
+
+        Returns:
+            ChainOfThoughtReasoner with self.call as the LLM function
+        """
+        from src.llm.chain_of_thought import ChainOfThoughtReasoner
+
+        return ChainOfThoughtReasoner(llm_call_func=self.call)

@@ -9,10 +9,19 @@ from src.rag.rag_manager import RAGManager
 from src.models.cve_candidate import CVECandidate
 from src.tools.base import ToolResult
 from src.llm.prompts import PromptTemplates
+from src.llm.chain_of_thought import (
+    ChainOfThoughtReasoner,
+    ChainOfThoughtParser,
+    ChainOfThoughtPrompts,
+    ReasoningStrategy,
+)
 
 
 class CVEVerifier:
-    """Verify a single CVE through LLM planning and tool execution"""
+    """Verify a single CVE through LLM planning and tool execution.
+    
+    Supports Chain of Thought (CoT) reasoning for improved decision quality.
+    """
 
     def __init__(
         self,
@@ -23,6 +32,7 @@ class CVEVerifier:
         progress_callback: Optional[Callable] = None,
         max_retries: int = 2,
         enable_fallback: bool = True,
+        use_cot: bool = True,
     ):
         self.llm_manager = llm_manager
         self.tool_executor = tool_executor
@@ -31,6 +41,7 @@ class CVEVerifier:
         self.progress_callback = progress_callback
         self.max_retries = max_retries
         self.enable_fallback = enable_fallback
+        self.use_cot = use_cot
         self.logger = logging.getLogger(__name__)
 
     def verify(
@@ -141,7 +152,11 @@ class CVEVerifier:
                 # This prevents claims of "Meterpreter session established" when no session exists
                 session_count = 0
                 if tool_result.metadata:
-                    session_count = tool_result.metadata.get("sessions_established", 0)
+                    # Use new field name, fallback to old for backward compatibility
+                    session_count = tool_result.metadata.get(
+                        "new_sessions_created",
+                        tool_result.metadata.get("sessions_established", 0)
+                    )
 
                 evaluation["evidence"] = self._sanitize_evidence(
                     evaluation.get("evidence", []),
@@ -295,12 +310,16 @@ class CVEVerifier:
                 and isinstance(plan, dict)
                 and plan.get("tool") == "metasploit_exploit"
             ):
-                result["metasploit_details"] = {
+                            result["metasploit_details"] = {
                     "module": tool_result.metadata.get("module"),
                     "payload": tool_result.metadata.get("payload"),
                     "target": tool_result.metadata.get("target"),
                     "port": tool_result.metadata.get("port"),
-                    "sessions": tool_result.metadata.get("sessions_established", 0),
+                    # Use new field name, fallback to old for backward compatibility
+                    "sessions": tool_result.metadata.get(
+                        "new_sessions_created",
+                        tool_result.metadata.get("sessions_established", 0)
+                    ),
                     "commands_used": tool_result.metadata.get(
                         "metasploit_commands", []
                     ),
@@ -432,6 +451,21 @@ class CVEVerifier:
                 ),
             }
 
+            # Add CoT metrics if Chain of Thought reasoning was used
+            if evaluation.get("cot_enabled"):
+                result["cot_metrics"] = {
+                    "enabled": True,
+                    "reasoning_steps": evaluation.get("cot_steps", 0),
+                    "cot_confidence": evaluation.get("cot_confidence", 0),
+                    "thinking_preview": evaluation.get("cot_thinking", "")[:200],
+                }
+                self.logger.info(
+                    f"CoT metrics for {cve.cve_id}: steps={evaluation.get('cot_steps', 0)}, "
+                    f"confidence={evaluation.get('cot_confidence', 0)}"
+                )
+            else:
+                result["cot_metrics"] = {"enabled": False}
+
             return result
 
         except Exception as e:
@@ -451,7 +485,10 @@ class CVEVerifier:
             }
 
     def _generate_plan(self, cve: CVECandidate, model_name: Optional[str]) -> dict:
-        """Generate exploitation plan via LLM with service validation and module info"""
+        """Generate exploitation plan via LLM with service validation and module info.
+        
+        When CoT is enabled, uses structured reasoning for better decision quality.
+        """
 
         # 1. Check RAG for verified module (Cache Hit)
         if self.rag_manager:
@@ -514,7 +551,13 @@ class CVEVerifier:
             except Exception as e:
                 self.logger.warning(f"Failed to search Metasploit modules: {e}")
 
-        # 4. Generate exploitation plan with ACTUAL module info
+        # 4. Generate exploitation plan - USE COT IF ENABLED
+        if self.use_cot:
+            return self._generate_plan_with_cot(
+                cve, model_name, module_details, modules, msf_tool
+            )
+
+        # Standard (non-CoT) path
         if module_details:
             # Use new intelligent prompt with real module data
             prompt = PromptTemplates.plan_exploitation_with_module_info(
@@ -571,6 +614,103 @@ class CVEVerifier:
             parsed_json = self._validate_and_fix_exploit_params(parsed_json, msf_tool, cve)
 
         return parsed_json
+
+    def _generate_plan_with_cot(
+        self,
+        cve: CVECandidate,
+        model_name: Optional[str],
+        module_details: List[Dict],
+        modules: List[Dict],
+        msf_tool: Any,
+    ) -> dict:
+        """Generate exploitation plan using Chain of Thought reasoning."""
+        self.logger.info(f"Using Chain of Thought reasoning for {cve.cve_id}")
+
+        # Build available modules list
+        available_modules = module_details or modules
+
+        # Use CoT-enhanced prompt
+        prompt = PromptTemplates.plan_exploitation_cot(
+            cve=cve,
+            available_modules=available_modules,
+            recon_results="",
+        )
+
+        # Add dynamic payload information
+        if available_modules:
+            payload_context = self._get_payload_context_for_llm(available_modules)
+            if payload_context:
+                prompt += payload_context
+
+        try:
+            # Use CoT-enabled call
+            parsed_json, cot_result = self.llm_manager.call_with_cot_json(
+                prompt=prompt,
+                model=model_name,
+            )
+
+            # Log CoT reasoning for debugging
+            if cot_result.get("thinking"):
+                self.logger.debug(f"CoT Reasoning: {cot_result['thinking'][:500]}...")
+            if cot_result.get("confidence"):
+                self.logger.info(f"CoT Confidence: {cot_result['confidence']}")
+
+        except Exception as e:
+            self.logger.warning(f"CoT plan generation failed: {e}, falling back to standard")
+            # Fall back to standard method
+            return self._generate_plan_standard(cve, model_name, module_details, modules)
+
+        if not isinstance(parsed_json, dict) or not parsed_json:
+            self.logger.warning("CoT returned invalid result, falling back to standard")
+            return self._generate_plan_standard(cve, model_name, module_details, modules)
+
+        # Validate plan structure
+        required_fields = ["tool", "params", "rationale", "expected_result"]
+        if not all(field in parsed_json for field in required_fields):
+            self.logger.warning(f"CoT plan missing fields, falling back to standard")
+            return self._generate_plan_standard(cve, model_name, module_details, modules)
+
+        # Add CoT metadata to plan
+        parsed_json["_cot_confidence"] = cot_result.get("confidence", 0)
+        parsed_json["_cot_reasoning"] = cot_result.get("thinking", "")[:500]
+
+        # Validate the plan
+        parsed_json = self._validate_plan_service_match(parsed_json, cve, modules or module_details)
+
+        if parsed_json.get("tool") == "metasploit_exploit" and msf_tool:
+            parsed_json = self._validate_and_fix_exploit_params(parsed_json, msf_tool, cve)
+
+        return parsed_json
+
+    def _generate_plan_standard(
+        self,
+        cve: CVECandidate,
+        model_name: Optional[str],
+        module_details: List[Dict],
+        modules: List[Dict],
+    ) -> dict:
+        """Standard (non-CoT) plan generation - used as fallback."""
+        if module_details:
+            prompt = PromptTemplates.plan_exploitation_with_module_info(
+                cve, module_details, recon_results=""
+            )
+        else:
+            prompt = PromptTemplates.plan_exploitation(cve)
+            if modules:
+                msf_context = "\n\nAvailable Metasploit Modules:\n"
+                for mod in modules[:10]:
+                    msf_context += f"- {mod['name']}: {mod.get('description', 'No description')}\n"
+                prompt += msf_context
+
+        response_str = self.llm_manager.call_with_rag(
+            prompt=prompt,
+            cve_id=cve.cve_id,
+            model=model_name,
+            rag_manager=self.rag_manager,
+            json_mode=True,
+        )
+
+        return self.llm_manager.parse_json_response(response_str)
 
     def _get_best_payload_for_module(
         self, module_path: str, cve: CVECandidate
@@ -1032,20 +1172,71 @@ class CVEVerifier:
             }
 
         # Fall back to LLM evaluation
-        prompt = PromptTemplates.evaluate_result_enhanced(
-            cve, tool_name, tool_result.output, expected_result
-        )
-
         try:
-            response_str = self.llm_manager.call_with_rag(
-                prompt=prompt,
-                cve_id=cve.cve_id,
-                model=model_name,
-                rag_manager=self.rag_manager,
-                json_mode=True,
-            )
+            parsed_json = None
+            cot_metadata = {}
 
-            parsed_json = self.llm_manager.parse_json_response(response_str)
+            if self.use_cot:
+                # Use Chain of Thought reasoning for evaluation
+                self.logger.debug("Using CoT reasoning for result evaluation")
+
+                # Create a wrapper function for the LLM call
+                def llm_call_wrapper(prompt: str, system_prompt: Optional[str] = None, **kwargs):
+                    return self.llm_manager.call_with_rag(
+                        prompt=prompt,
+                        cve_id=cve.cve_id,
+                        model=model_name,
+                        rag_manager=self.rag_manager,
+                        json_mode=False,  # CoT uses structured text output
+                    )
+
+                cot_reasoner = ChainOfThoughtReasoner(
+                    llm_call_func=llm_call_wrapper,
+                    default_strategy=ReasoningStrategy.ZERO_SHOT_COT,
+                )
+
+                chain, evaluation = cot_reasoner.reason_for_evaluation(
+                    cve_id=cve.cve_id,
+                    tool_name=tool_name,
+                    tool_output=tool_result.output,
+                    expected_result=expected_result,
+                )
+
+                # Store CoT metadata for logging/debugging
+                cot_metadata = {
+                    "cot_enabled": True,
+                    "cot_steps": len(chain.steps),
+                    "cot_confidence": chain.final_confidence,
+                    "cot_thinking": chain.metadata.get("thinking", "")[:500],
+                }
+
+                if evaluation:
+                    parsed_json = evaluation
+                    # Use CoT confidence if available and higher quality
+                    if chain.final_confidence > 0:
+                        parsed_json["cot_confidence"] = chain.final_confidence
+                    self.logger.info(
+                        f"CoT evaluation: {len(chain.steps)} reasoning steps, "
+                        f"confidence={chain.final_confidence}"
+                    )
+                else:
+                    self.logger.warning(
+                        "CoT failed to extract JSON, falling back to standard evaluation"
+                    )
+
+            # Standard evaluation (fallback if CoT disabled or failed)
+            if parsed_json is None:
+                prompt = PromptTemplates.evaluate_result_enhanced(
+                    cve, tool_name, tool_result.output, expected_result
+                )
+                response_str = self.llm_manager.call_with_rag(
+                    prompt=prompt,
+                    cve_id=cve.cve_id,
+                    model=model_name,
+                    rag_manager=self.rag_manager,
+                    json_mode=True,
+                )
+                parsed_json = self.llm_manager.parse_json_response(response_str)
 
             # Validate that parsed_json is actually a dictionary
             if not isinstance(parsed_json, dict):
@@ -1060,6 +1251,7 @@ class CVEVerifier:
                         f"Expected JSON object, got {type(parsed_json).__name__}",
                         f"Response: {str(parsed_json)[:200]}",
                     ],
+                    **cot_metadata,
                 }
 
             # Validate verdict values
@@ -1083,6 +1275,10 @@ class CVEVerifier:
                 parsed_json["evidence"], list
             ):
                 parsed_json["evidence"] = [f"LLM evaluation: {verdict}"]
+
+            # Add CoT metadata if used
+            if cot_metadata:
+                parsed_json.update(cot_metadata)
 
             return parsed_json
 
@@ -1966,7 +2162,8 @@ class CVEVerifier:
                         )
 
             max_confidence = 0
-            final_verdict = "CONFIRMED"
+            # BUG FIX: Don't default to CONFIRMED - determine based on actual evidence
+            final_verdict = "INCONCLUSIVE"
 
             for pattern, desc, confidence, verdict in exploitation_indicators:
                 if re.search(pattern, output_lower):
@@ -1984,6 +2181,8 @@ class CVEVerifier:
                         max_confidence = max(max_confidence, confidence)
                         final_verdict = verdict
 
+            # CRITICAL BUG FIX: If exploit was attempted but failed, verdict is FALSE_POSITIVE
+            # Don't mark as CONFIRMED just because we found attempt indicators
             if evidence:
                 # Add pentest attempt details to evidence
                 if pentest_attempted:
@@ -1992,18 +2191,34 @@ class CVEVerifier:
                             "Pentest attempt: Exploit successfully executed and session obtained"
                         )
                     elif pentest_failed_reasons:
+                        # EXPLOIT FAILED - this is NOT a confirmation!
                         evidence.extend(pentest_failed_reasons)
                         evidence.append(
                             "Pentest attempt: Exploit was attempted but failed to achieve exploitation"
                         )
+                        # Override verdict for failed exploits
+                        if final_verdict == "INCONCLUSIVE":
+                            final_verdict = "FALSE_POSITIVE"
+                            max_confidence = 60
+                            self.logger.info(
+                                f"Exploit attempt failed - marking as FALSE_POSITIVE (not CONFIRMED)"
+                            )
                     else:
                         evidence.append(
                             "Pentest attempt: Exploit was attempted but no session established"
                         )
+                        # No failures detected but also no success - likely FALSE_POSITIVE
+                        if final_verdict == "INCONCLUSIVE":
+                            final_verdict = "FALSE_POSITIVE"
+                            max_confidence = 50
                 else:
                     evidence.append(
                         "Pentest attempt: Only vulnerability check performed, no exploit attempted"
                     )
+                    # Detection only - can be CONFIRMED if detection patterns matched
+                    if final_verdict == "INCONCLUSIVE" and max_confidence == 0:
+                        final_verdict = "CONFIRMED"
+                        max_confidence = 50
 
                 return {
                     "matched": True,
@@ -2252,8 +2467,10 @@ class CVEVerifier:
 
         # Get actual session count from metadata if available
         if tool_result.metadata:
+            # Use new field name, fallback to old for backward compatibility
             session_count = tool_result.metadata.get(
-                "sessions_established", session_count
+                "new_sessions_created",
+                tool_result.metadata.get("sessions_established", session_count)
             )
 
         # Check if tool actually failed
@@ -2599,8 +2816,10 @@ class CVEVerifier:
                         "payload": exploit_result.metadata.get("payload"),
                         "target": exploit_result.metadata.get("target"),
                         "port": exploit_result.metadata.get("port"),
+                        # Use new field name, fallback to old for backward compatibility
                         "sessions_established": exploit_result.metadata.get(
-                            "sessions_established", 0
+                            "new_sessions_created",
+                            exploit_result.metadata.get("sessions_established", 0)
                         ),
                         "failure_analysis": exploit_result.metadata.get(
                             "failure_analysis", ""

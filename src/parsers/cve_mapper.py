@@ -10,6 +10,7 @@ class CVEMapper:
     
     # Hardcoded CVE mappings for common services
     # Format: service_name -> [(cve_id, description, version_constraint)]
+    # PRIORITY: Backdoors and known exploitable vulnerabilities listed first
     SERVICE_CVE_MAP = {
         'ssh': [
             ('CVE-2018-15473', 'OpenSSH user enumeration', '<7.8'),
@@ -18,16 +19,20 @@ class CVEMapper:
             ('CVE-2015-6564', 'OpenSSH password timeout bypass', '<7.0'),
         ],
         'http': [
+            ('CVE-2014-6271', 'Shellshock RCE', 'Apache'),  # Moved up - works on Apache
             ('CVE-2017-5638', 'Apache Struts2 RCE', 'Struts'),
-            ('CVE-2021-44228', 'Log4Shell RCE', 'Log4j'),
-            ('CVE-2014-6271', 'Shellshock RCE', 'Apache'),
             ('CVE-2019-0211', 'Apache HTTP Server privilege escalation', '<2.4.39'),
             ('CVE-2021-41773', 'Apache path traversal', '<2.4.51'),
         ],
+        'www': [  # Alias for http
+            ('CVE-2014-6271', 'Shellshock RCE', 'Apache'),
+            ('CVE-2017-5638', 'Apache Struts2 RCE', 'Struts'),
+            ('CVE-2019-0211', 'Apache HTTP Server privilege escalation', '<2.4.39'),
+        ],
         'smb': [
-            ('CVE-2017-0144', 'EternalBlue SMBv1 RCE', 'SMBv1'),
-            ('CVE-2020-0796', 'SMBGhost compression RCE', 'SMBv3'),
+            ('CVE-2017-0144', 'EternalBlue SMBv1 RCE', 'SMBv1'),  # Prioritize SMBv1 (more common)
             ('CVE-2017-0143', 'EternalBlue variant', 'SMBv1'),
+            ('CVE-2020-0796', 'SMBGhost compression RCE', 'SMBv3'),  # SMBv3 only, less common
         ],
         'rdp': [
             ('CVE-2019-0708', 'BlueKeep RCE', 'Windows'),
@@ -35,8 +40,13 @@ class CVEMapper:
             ('CVE-2019-1182', 'RDP RCE variant', 'Windows'),
         ],
         'ftp': [
-            ('CVE-2011-2523', 'vsftpd backdoor', 'vsftpd 2.3.4'),
+            # CRITICAL: vsftpd 2.3.4 backdoor - HIGHEST PRIORITY
+            ('CVE-2011-2523', 'vsftpd 2.3.4 backdoor', 'vsftpd 2.3.4'),
             ('CVE-2015-1427', 'ProFTPD mod_copy RCE', 'ProFTPD'),
+        ],
+        'irc': [
+            # CRITICAL: UnrealIRCd backdoor - HIGHEST PRIORITY
+            ('CVE-2010-2075', 'UnrealIRCd 3.2.8.1 backdoor', 'Unreal'),
         ],
         'mysql': [
             ('CVE-2012-2122', 'MySQL authentication bypass', '<5.6.6'),
@@ -115,6 +125,22 @@ class CVEMapper:
         
         combined_info = f"{version or ''} {banner or ''}".lower()
         
+        # CRITICAL FIX: Known backdoors get maximum confidence
+        # vsftpd 2.3.4 backdoor - exact version match
+        if cve_id == 'CVE-2011-2523':
+            if 'vsftpd' in combined_info and '2.3.4' in combined_info:
+                self.logger.info(f"BACKDOOR DETECTED: vsftpd 2.3.4 - confidence 100%")
+                return 100
+            elif 'vsftpd' in combined_info:
+                # vsftpd detected but version unclear - still high priority
+                return 75
+        
+        # UnrealIRCd backdoor CVE-2010-2075 - version 3.2.8.1 specifically
+        if cve_id == 'CVE-2010-2075':
+            if 'unreal' in combined_info:
+                self.logger.info(f"BACKDOOR DETECTED: UnrealIRCd CVE-2010-2075 - confidence 95%")
+                return 95
+        
         # Check version constraint
         if version and constraint:
             if self._matches_version_constraint(version, constraint):
@@ -128,6 +154,22 @@ class CVEMapper:
             # Check if constraint keyword appears in banner
             if any(keyword in combined_info for keyword in constraint_lower.split()):
                 confidence += 20
+        
+        # SOFT FILTERING: Reduce confidence for unlikely matches, but don't eliminate completely
+        # This allows CVEs to be considered but deprioritized during exploitation planning
+        
+        # Log4Shell requires Java/Log4j - reduce confidence if not present
+        if cve_id == 'CVE-2021-44228':  # Log4Shell
+            # Only applies if Log4j is actually present
+            if 'log4j' not in combined_info and 'java' not in combined_info:
+                self.logger.debug(f"Reducing confidence for {cve_id} - no Log4j indicators")
+                confidence -= 30  # Reduce but don't eliminate
+        
+        # SMBGhost (CVE-2020-0796) requires Windows + SMBv3
+        if cve_id == 'CVE-2020-0796':
+            if 'smbv3' not in combined_info and 'smb3' not in combined_info:
+                self.logger.debug(f"Reducing confidence for {cve_id} - not SMBv3")
+                confidence -= 30  # Reduce but don't eliminate to SMBv1/v2
         
         # Ensure confidence stays in 0-100 range
         confidence = max(0, min(100, confidence))
