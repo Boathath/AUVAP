@@ -11,10 +11,15 @@ from src.tools.patch_checker import PatchCheckerTool
 from src.safety.safety_governor import SafetyGovernor
 from src.safety.rate_limiter import RateLimitStatus
 from src.utils.logger import log_audit_event
+from src.utils.connectivity import check_host_reachable
 
 
 class ToolExecutor:
     """Central tool execution coordinator with safety checks and adaptive rate limiting"""
+    
+    # Cache for connectivity check results to avoid repeated checks
+    _connectivity_cache: Dict[str, Tuple[bool, float]] = {}
+    _cache_ttl: float = 60.0  # Cache TTL in seconds
     
     def __init__(self, config_manager: ConfigManager, safety_governor: Optional[SafetyGovernor] = None):
         self.config = config_manager
@@ -31,13 +36,70 @@ class ToolExecutor:
         # Store Nmap tool for NSE script suggestions
         self.nmap_tool = self.tools['nmap_scan']
     
+    def _check_target_connectivity(
+        self,
+        target: str,
+        port: Optional[int] = None,
+        timeout: float = 5.0
+    ) -> Tuple[bool, Optional[str]]:
+        """
+        Check if target is reachable before executing tool.
+        
+        Uses caching to avoid repeated connectivity checks for the same target.
+        
+        Args:
+            target: Target IP or hostname
+            port: Optional port to check
+            timeout: Connection timeout
+            
+        Returns:
+            Tuple of (is_reachable, error_message)
+        """
+        cache_key = f"{target}:{port or 'any'}"
+        current_time = time.time()
+        
+        # Check cache
+        if cache_key in self._connectivity_cache:
+            is_reachable, cache_time = self._connectivity_cache[cache_key]
+            if current_time - cache_time < self._cache_ttl:
+                self.logger.debug(f"Connectivity cache hit for {cache_key}: {is_reachable}")
+                if is_reachable:
+                    return True, None
+                else:
+                    return False, f"Target {target} unreachable (cached result)"
+        
+        # Perform connectivity check
+        result = check_host_reachable(target, port, timeout)
+        
+        # Update cache
+        self._connectivity_cache[cache_key] = (result.reachable, current_time)
+        
+        if result.reachable:
+            self.logger.debug(
+                f"Target {target} is reachable via {result.method} "
+                f"(latency: {result.latency_ms:.1f}ms)" if result.latency_ms else
+                f"Target {target} is reachable via {result.method}"
+            )
+            return True, None
+        else:
+            self.logger.warning(f"Target {target} is not reachable: {result.error}")
+            return False, result.error
+    
     def execute_tool(self, tool_name: str, params: dict, 
-                     cve: CVECandidate, force: bool = False) -> ToolResult:
+                     cve: CVECandidate, force: bool = False,
+                     check_connectivity: bool = True) -> ToolResult:
         """
         Execute tool with safety checks and adaptive rate limiting.
         
         Records results back to the rate limiter for adaptive learning.
         For automatic retry on rate limits, use execute_with_retry() instead.
+        
+        Args:
+            tool_name: Name of the tool to execute
+            params: Tool parameters
+            cve: CVE candidate being tested
+            force: Bypass safety checks
+            check_connectivity: Whether to verify target connectivity first
         """
         
         # Verify tool exists
@@ -51,6 +113,40 @@ class ToolExecutor:
                     "tool_name": tool_name
                 }
             )
+        
+        # Check target connectivity before attempting tool execution
+        if check_connectivity and cve.target:
+            port = None
+            if cve.port:
+                try:
+                    port = int(cve.port)
+                except (ValueError, TypeError):
+                    pass
+            
+            is_reachable, error = self._check_target_connectivity(
+                cve.target, port, timeout=5.0
+            )
+            
+            if not is_reachable:
+                self.logger.warning(
+                    f"Target {cve.target} unreachable, skipping {tool_name}"
+                )
+                log_audit_event("target_unreachable", {
+                    "cve_id": cve.cve_id,
+                    "target": cve.get_target_string(),
+                    "tool": tool_name,
+                    "error": error
+                })
+                return ToolResult(
+                    success=False,
+                    output="",
+                    error=f"Target unreachable: {error}",
+                    metadata={
+                        "execution_time": 0,
+                        "tool_name": tool_name,
+                        "target_unreachable": True
+                    }
+                )
         
         # Special check for Metasploit tool availability
         if tool_name == 'metasploit_exploit':
