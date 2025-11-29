@@ -1,18 +1,47 @@
-"""Nmap XML Parser"""
+"""
+Nmap Output Parser Library.
+
+Extracts: open_ports, service_versions, os_guess, script_outputs
+Expected input: Nmap XML string or file path
+Returns: {
+    "open_ports": [{"port": 80, "service": "http", "version": "Apache 2.4.41"}],
+    "os_match": "Linux 4.15",
+    "scripts": [{"id": "http-title", "output": "Apache2 Ubuntu"}],
+    "cve_candidates": [CVECandidate(...)]
+}
+Confidence threshold: >0.8 for OS detection
+
+This module provides parsing utilities for Nmap scan output in XML format.
+It extracts service information, OS detection results, and CVE candidates
+based on service fingerprinting and vulnerability script output.
+"""
 
 import re
 import logging
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import List, Optional, Dict
+from typing import Any, List, Optional, Dict
 from xml.etree.ElementTree import Element
 
 from src.models.cve_candidate import CVECandidate
 from src.parsers.cve_mapper import CVEMapper
 
 
+class ParserError(Exception):
+    """Raised when parsing fails."""
+
+    pass
+
+
 class NmapParser:
-    """Parse Nmap XML scan results"""
+    """
+    Parse Nmap XML scan results.
+
+    Extracts: open_ports, service_versions, os_matches, script_outputs
+    Expected input: Nmap XML file path
+    Returns: List of CVECandidate objects
+    Confidence threshold: Uses script output for high confidence (>85%)
+    """
     
     def __init__(self, cve_mapper: CVEMapper):
         self.cve_mapper = cve_mapper
@@ -20,11 +49,22 @@ class NmapParser:
     
     def parse_file(self, file_path: Path) -> List[CVECandidate]:
         """
-        Parse Nmap XML file and extract CVE candidates
-        
+        Parse Nmap XML file and extract CVE candidates.
+
+        Extracts: open_ports, service_versions, os_guess, script_outputs
+        Expected input: Path to Nmap XML output file
+        Returns: List of CVECandidate objects with:
+            - cve_id: CVE identifier
+            - target: IP address
+            - port: Service port number
+            - service: Service name
+            - version: Service version
+            - confidence: Detection confidence (0-100)
+        Raises: FileNotFoundError if file does not exist
+
         Args:
             file_path: Path to Nmap XML output
-            
+
         Returns:
             List of CVECandidate objects
         """
@@ -478,3 +518,153 @@ class NmapParser:
                 unique.append(candidate)
         
         return unique
+
+
+# Standalone parsing functions for RAG retrieval
+
+def parse_nmap_xml(raw_xml: str) -> Dict[str, Any]:
+    """
+    Parse Nmap XML output into structured data.
+
+    Extracts: open_ports, service_versions, os_matches, script_outputs
+    Expected input: Nmap XML string
+    Returns: {
+        "open_ports": [{"port": 80, "service": "http", "version": "Apache 2.4.41"}],
+        "os_matches": [{"name": "Linux 4.15", "accuracy": 95}],
+        "scripts": [{"id": "http-title", "output": "Apache2 Ubuntu"}]
+    }
+    Raises: ParserError if XML is malformed
+    Confidence threshold: >80% for OS detection
+
+    Args:
+        raw_xml: Nmap XML output as a string
+
+    Returns:
+        Dictionary with parsed results
+    """
+    try:
+        root = ET.fromstring(raw_xml)
+    except ET.ParseError as e:
+        raise ParserError(f"Invalid XML: {e}")
+
+    result: Dict[str, Any] = {"open_ports": [], "os_matches": [], "scripts": []}
+
+    # Parse hosts
+    for host in root.findall("host"):
+        # OS matches
+        os_elem = host.find("os")
+        if os_elem is not None:
+            for osmatch in os_elem.findall("osmatch"):
+                accuracy = int(osmatch.get("accuracy", "0"))
+                # Only include OS matches with >80% accuracy
+                if accuracy >= 80:
+                    result["os_matches"].append({
+                        "name": osmatch.get("name"),
+                        "accuracy": accuracy
+                    })
+
+        # Ports
+        ports_elem = host.find("ports")
+        if ports_elem is not None:
+            for port in ports_elem.findall("port"):
+                state = port.find("state")
+                if state is not None and state.get("state") == "open":
+                    service = port.find("service")
+                    if service is not None:
+                        result["open_ports"].append({
+                            "port": int(port.get("portid", "0")),
+                            "protocol": port.get("protocol"),
+                            "service": service.get("name", "unknown"),
+                            "version": service.get("version", "unknown"),
+                            "product": service.get("product", ""),
+                            "cpe": service.get("cpe", "")
+                        })
+
+                        # NSE scripts
+                        for script in port.findall("script"):
+                            result["scripts"].append({
+                                "id": script.get("id"),
+                                "output": script.get("output")
+                            })
+
+    return result
+
+
+def parse_nmap_grepable(raw_output: str) -> Dict[str, Any]:
+    """
+    Parse Nmap grepable output (-oG) into structured data.
+
+    Extracts: open_ports, service_names
+    Expected input: Nmap grepable output (from -oG flag)
+    Returns: {
+        "open_ports": [{"port": 80, "service": "http", "state": "open"}]
+    }
+    Note: Faster but less detailed than XML parser
+
+    Args:
+        raw_output: Nmap grepable output as a string
+
+    Returns:
+        Dictionary with parsed port information
+    """
+    result: Dict[str, Any] = {"open_ports": []}
+
+    for line in raw_output.splitlines():
+        if "Ports:" in line:
+            # Format: Ports: 80/open/tcp//http///,443/open/tcp//ssl/http///
+            ports_section = line.split("Ports:")[1].strip()
+            for port_info in ports_section.split(","):
+                parts = port_info.split("/")
+                if len(parts) >= 5 and parts[1] == "open":
+                    result["open_ports"].append({
+                        "port": int(parts[0]),
+                        "protocol": parts[2],
+                        "service": parts[4] if parts[4] else "unknown",
+                        "state": parts[1]
+                    })
+
+    return result
+
+
+def extract_cves_from_nmap_xml(raw_xml: str) -> List[str]:
+    """
+    Extract CVE identifiers from Nmap XML script output.
+
+    Extracts: CVE identifiers from vulnerability scripts
+    Expected input: Nmap XML string with NSE script output
+    Returns: List of CVE-YYYY-NNNNN formatted strings
+    Scripts checked: vulners, vulscan, smb-vuln-*, http-vuln-*
+
+    Args:
+        raw_xml: Nmap XML output as a string
+
+    Returns:
+        List of unique CVE identifiers found
+    """
+    cve_ids = []
+    cve_pattern = r"CVE-\d{4}-\d{4,}"
+
+    try:
+        root = ET.fromstring(raw_xml)
+    except ET.ParseError:
+        return []
+
+    for script in root.iter("script"):
+        output = script.get("output", "")
+        found_cves = re.findall(cve_pattern, output, re.IGNORECASE)
+        cve_ids.extend(found_cves)
+
+        if script.text:
+            found_cves = re.findall(cve_pattern, script.text, re.IGNORECASE)
+            cve_ids.extend(found_cves)
+
+    # Return unique CVEs, preserving order
+    seen = set()
+    unique_cves = []
+    for cve in cve_ids:
+        cve_upper = cve.upper()
+        if cve_upper not in seen:
+            seen.add(cve_upper)
+            unique_cves.append(cve_upper)
+
+    return unique_cves

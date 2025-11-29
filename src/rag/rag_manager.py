@@ -6,15 +6,34 @@ Handles:
 - Verification results storage
 - Tool output history
 - False positive tracking
+- Parser library indexing
+- Exploit playbook indexing
+- Failure case learning
 """
 
+import ast
+import glob as glob_module
 import json
+import os
+import re
+import sqlite3
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
 from src.rag.vector_store import VectorStore
 from src.utils.logger import logger
+
+# Optional frontmatter dependency for parsing playbook metadata
+FRONTMATTER_AVAILABLE = False
+frontmatter = None  # type: ignore
+
+try:
+    import frontmatter as _frontmatter  # type: ignore
+    frontmatter = _frontmatter
+    FRONTMATTER_AVAILABLE = True
+except ImportError:
+    logger.debug("frontmatter not installed, using fallback playbook parsing")
 
 
 class RAGManager:
@@ -31,6 +50,9 @@ class RAGManager:
         self.SESSION_COLLECTION = "sessions"
         self.LLM_HISTORY_COLLECTION = "llm_history"
         self.METASPLOIT_MODULES_COLLECTION = "metasploit_modules"
+        self.PARSER_LIBRARY_COLLECTION = "parser_library"
+        self.EXPLOIT_PLAYBOOKS_COLLECTION = "exploit_playbooks"
+        self.FAILURE_CASES_COLLECTION = "failure_cases"
         
         logger.debug("RAGManager initialized")
     
@@ -270,6 +292,44 @@ class RAGManager:
             contexts.append("\n## Available Metasploit Modules:")
             for result in msf_results:
                 contexts.append(f"- {result['document']}")
+
+        # Search exploit playbooks
+        playbook_results = self.vector_store.search(
+            collection_name=self.EXPLOIT_PLAYBOOKS_COLLECTION,
+            query=query,
+            n_results=3
+        )
+
+        if playbook_results:
+            contexts.append("\n## Relevant Exploit Playbooks:")
+            for result in playbook_results:
+                meta = result.get("metadata", {})
+                service = meta.get("service", "unknown")
+                attack_type = meta.get("attack_type", "unknown")
+                success_rate = meta.get("success_rate", 0)
+                contexts.append(
+                    f"- [{service}] {attack_type} (success rate: {success_rate})"
+                )
+                # Include first 300 chars of playbook content
+                doc_preview = result["document"][:300].replace("\n", " ")
+                contexts.append(f"  {doc_preview}...")
+
+        # Search failure cases for similar errors
+        failure_results = self.vector_store.search(
+            collection_name=self.FAILURE_CASES_COLLECTION,
+            query=query,
+            n_results=3
+        )
+
+        if failure_results:
+            contexts.append("\n## Similar Past Failures (for learning):")
+            for result in failure_results:
+                meta = result.get("metadata", {})
+                failed_cmd = meta.get("command", "")[:100]
+                correction = meta.get("corrected_command", "")[:100]
+                contexts.append(f"- Failed: {failed_cmd}")
+                if correction:
+                    contexts.append(f"  Correction: {correction}")
         
         if not contexts:
             return "No relevant context found."
@@ -379,3 +439,455 @@ class RAGManager:
             if meta.get('success') and meta.get('module_used'):
                 return meta.get('module_used')
         return None
+
+    def index_parser_library(self, parser_dir: str = "src/parsers") -> int:
+        """
+        Index all parser functions from parser library.
+
+        Extracts function signatures and docstrings from parser modules
+        to enable semantic search for appropriate parsing functions.
+
+        Args:
+            parser_dir: Directory containing parser Python files
+
+        Returns:
+            Number of parser functions indexed
+        """
+        indexed_count = 0
+
+        for file_path in glob_module.glob(f"{parser_dir}/*.py"):
+            if file_path.endswith("__init__.py"):
+                continue
+
+            try:
+                with open(file_path, "r", encoding="utf-8") as f:
+                    source = f.read()
+                tree = ast.parse(source)
+            except (SyntaxError, IOError) as e:
+                logger.warning(f"Failed to parse {file_path}: {e}")
+                continue
+
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FunctionDef):
+                    # Focus on parse_* functions and public methods
+                    if node.name.startswith("_") and not node.name.startswith("__"):
+                        continue
+
+                    # Extract docstring
+                    docstring = ast.get_docstring(node)
+                    if not docstring:
+                        continue
+
+                    # Create function signature
+                    args = []
+                    for arg in node.args.args:
+                        if arg.arg != "self":
+                            args.append(arg.arg)
+                    func_sig = f"{node.name}({', '.join(args)})"
+
+                    # Create rich text for embedding
+                    text = f"{func_sig}\n{docstring}"
+
+                    # Determine tool name from function name
+                    tool_name = "unknown"
+                    if "_" in node.name:
+                        parts = node.name.split("_")
+                        if len(parts) > 1:
+                            tool_name = parts[1]  # e.g., "parse_nmap_xml" -> "nmap"
+
+                    # Store in vector DB
+                    doc_id = f"parser_{os.path.basename(file_path)}_{node.name}"
+                    self.vector_store.add_document(
+                        collection_name=self.PARSER_LIBRARY_COLLECTION,
+                        doc_id=doc_id,
+                        text=text,
+                        metadata={
+                            "function_name": node.name,
+                            "tool": tool_name,
+                            "file": file_path,
+                            "type": "parser"
+                        }
+                    )
+                    indexed_count += 1
+
+        logger.info(f"Indexed {indexed_count} parser functions from {parser_dir}")
+        return indexed_count
+
+    def index_exploit_playbooks(self, playbook_dir: str = "knowledge/playbooks") -> int:
+        """
+        Index exploit playbook Markdown files.
+
+        Parses YAML frontmatter and content from playbook files to enable
+        semantic search for exploitation strategies.
+
+        Args:
+            playbook_dir: Directory containing playbook Markdown files
+
+        Returns:
+            Number of playbooks indexed
+        """
+        indexed_count = 0
+
+        for file_path in glob_module.glob(f"{playbook_dir}/*.md"):
+            try:
+                with open(file_path, "r", encoding="utf-8") as f:
+                    content = f.read()
+            except IOError as e:
+                logger.warning(f"Failed to read {file_path}: {e}")
+                continue
+
+            # Parse frontmatter and content
+            metadata: Dict[str, Any] = {}
+            body = content
+
+            if FRONTMATTER_AVAILABLE and frontmatter is not None:
+                try:
+                    post = frontmatter.loads(content)
+                    metadata = dict(post.metadata) if post.metadata else {}
+                    body = post.content
+                except Exception as e:
+                    logger.warning(f"Failed to parse frontmatter in {file_path}: {e}")
+            else:
+                # Fallback: simple frontmatter parsing
+                metadata, body = self._parse_frontmatter_fallback(content)
+
+            # Create rich text for embedding
+            service = metadata.get("service", "unknown")
+            attack_type = metadata.get("attack_type", "unknown")
+            success_rate = metadata.get("success_rate", 0)
+            prerequisites = metadata.get("prerequisites", [])
+            cve_ids = metadata.get("cve_ids", [])
+
+            text = f"""Service: {service}
+Attack Type: {attack_type}
+Success Rate: {success_rate}
+Prerequisites: {', '.join(prerequisites) if isinstance(prerequisites, list) else prerequisites}
+CVEs: {', '.join(cve_ids) if isinstance(cve_ids, list) else cve_ids}
+
+Content:
+{body}
+"""
+
+            doc_id = f"playbook_{os.path.basename(file_path).replace('.md', '')}"
+
+            # Convert lists to JSON strings for ChromaDB compatibility
+            ports = metadata.get("ports", [])
+            ports_str = json.dumps(ports) if isinstance(ports, list) else str(ports)
+            cve_ids_str = (
+                json.dumps(cve_ids) if isinstance(cve_ids, list) else str(cve_ids)
+            )
+            prerequisites_str = (
+                json.dumps(prerequisites) if isinstance(prerequisites, list) else str(prerequisites)
+            )
+
+            self.vector_store.add_document(
+                collection_name=self.EXPLOIT_PLAYBOOKS_COLLECTION,
+                doc_id=doc_id,
+                text=text,
+                metadata={
+                    "service": service,
+                    "attack_type": attack_type,
+                    "success_rate": float(success_rate) if success_rate else 0.0,
+                    "ports": ports_str,
+                    "cve_ids": cve_ids_str,
+                    "prerequisites": prerequisites_str,
+                    "file": file_path,
+                    "type": "playbook"
+                }
+            )
+            indexed_count += 1
+
+        logger.info(f"Indexed {indexed_count} exploit playbooks from {playbook_dir}")
+        return indexed_count
+
+    def _parse_frontmatter_fallback(self, content: str) -> tuple:
+        """
+        Simple fallback frontmatter parser when python-frontmatter is unavailable.
+
+        Args:
+            content: Markdown content with YAML frontmatter
+
+        Returns:
+            Tuple of (metadata dict, body string)
+        """
+        metadata: Dict[str, Any] = {}
+        body = content
+
+        if content.startswith("---"):
+            parts = content.split("---", 2)
+            if len(parts) >= 3:
+                yaml_section = parts[1].strip()
+                body = parts[2].strip()
+
+                # Simple YAML parsing for common keys
+                for line in yaml_section.split("\n"):
+                    line = line.strip()
+                    if ":" in line and not line.startswith("#"):
+                        key, value = line.split(":", 1)
+                        key = key.strip()
+                        value = value.strip()
+
+                        # Handle lists
+                        if value.startswith("[") and value.endswith("]"):
+                            # Parse simple list
+                            list_content = value[1:-1]
+                            items = [
+                                item.strip().strip('"').strip("'")
+                                for item in list_content.split(",")
+                            ]
+                            metadata[key] = items
+                        elif value.replace(".", "").isdigit():
+                            # Numeric value
+                            metadata[key] = (
+                                float(value) if "." in value else int(value)
+                            )
+                        else:
+                            # String value
+                            metadata[key] = value.strip('"').strip("'")
+
+        return metadata, body
+
+    def index_failure_cases(self, db_path: str = "knowledge/failures.db") -> int:
+        """
+        Index failure cases from SQLite database.
+
+        Stores failed command attempts and their corrections to enable
+        learning from past mistakes.
+
+        Args:
+            db_path: Path to SQLite database file
+
+        Returns:
+            Number of failure cases indexed
+        """
+        indexed_count = 0
+
+        try:
+            conn = sqlite3.connect(db_path)
+            cursor = conn.cursor()
+
+            # Create table if not exists
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS failures (
+                    id INTEGER PRIMARY KEY,
+                    command TEXT,
+                    error_output TEXT,
+                    corrected_command TEXT,
+                    success_signature TEXT,
+                    cve_id TEXT,
+                    timestamp TEXT
+                )
+            """)
+            conn.commit()
+
+            # Index existing failures
+            cursor.execute("SELECT * FROM failures")
+            for row in cursor.fetchall():
+                if len(row) >= 6:
+                    failure_id = row[0]
+                    command = row[1] or ""
+                    error_output = row[2] or ""
+                    corrected_command = row[3] or ""
+                    cve_id = row[5] or "unknown"
+
+                    text = (
+                        f"Failed Command: {command}\n"
+                        f"Error: {error_output}\n"
+                        f"Correction: {corrected_command}"
+                    )
+
+                    self.vector_store.add_document(
+                        collection_name=self.FAILURE_CASES_COLLECTION,
+                        doc_id=f"failure_{failure_id}",
+                        text=text,
+                        metadata={
+                            "command": command,
+                            "error_output": error_output[:500],
+                            "corrected_command": corrected_command,
+                            "cve_id": cve_id,
+                            "type": "failure_case"
+                        }
+                    )
+                    indexed_count += 1
+
+            conn.close()
+            logger.info(f"Indexed {indexed_count} failure cases from {db_path}")
+
+        except sqlite3.Error as e:
+            logger.error(f"Database error indexing failures: {e}")
+        except Exception as e:
+            logger.error(f"Error indexing failure cases: {e}")
+
+        return indexed_count
+
+    def add_failure_case(
+        self,
+        command: str,
+        error_output: str,
+        corrected_command: str,
+        cve_id: str,
+        success_signature: Optional[str] = None,
+        db_path: str = "knowledge/failures.db"
+    ) -> None:
+        """
+        Add a failure case to the database and index.
+
+        Args:
+            command: The failed command
+            error_output: Error message or output
+            corrected_command: The corrected command that worked
+            cve_id: Related CVE identifier
+            success_signature: Optional signature indicating success
+            db_path: Path to SQLite database
+        """
+        try:
+            conn = sqlite3.connect(db_path)
+            cursor = conn.cursor()
+
+            # Ensure table exists
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS failures (
+                    id INTEGER PRIMARY KEY,
+                    command TEXT,
+                    error_output TEXT,
+                    corrected_command TEXT,
+                    success_signature TEXT,
+                    cve_id TEXT,
+                    timestamp TEXT
+                )
+            """)
+
+            # Insert failure case
+            cursor.execute(
+                """INSERT INTO failures 
+                   (command, error_output, corrected_command, success_signature, 
+                    cve_id, timestamp)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (
+                    command,
+                    error_output,
+                    corrected_command,
+                    success_signature or "",
+                    cve_id,
+                    datetime.utcnow().isoformat()
+                )
+            )
+            failure_id = cursor.lastrowid
+            conn.commit()
+            conn.close()
+
+            # Also add to vector store
+            text = (
+                f"Failed Command: {command}\n"
+                f"Error: {error_output}\n"
+                f"Correction: {corrected_command}"
+            )
+
+            self.vector_store.add_document(
+                collection_name=self.FAILURE_CASES_COLLECTION,
+                doc_id=f"failure_{failure_id}",
+                text=text,
+                metadata={
+                    "command": command,
+                    "error_output": error_output[:500],
+                    "corrected_command": corrected_command,
+                    "cve_id": cve_id,
+                    "type": "failure_case"
+                }
+            )
+
+            logger.info(f"Added failure case for {cve_id}")
+
+        except Exception as e:
+            logger.error(f"Error adding failure case: {e}")
+
+    def search_exploit_playbooks(
+        self,
+        query: str,
+        n_results: int = 5
+    ) -> List[Dict[str, Any]]:
+        """
+        Search for relevant exploit playbooks.
+
+        Args:
+            query: Search query (e.g., CVE ID, service name, attack type)
+            n_results: Maximum number of results to return
+
+        Returns:
+            List of matching playbook documents with metadata
+        """
+        return self.vector_store.search(
+            collection_name=self.EXPLOIT_PLAYBOOKS_COLLECTION,
+            query=query,
+            n_results=n_results
+        )
+
+    def search_parser_library(
+        self,
+        query: str,
+        n_results: int = 5
+    ) -> List[Dict[str, Any]]:
+        """
+        Search for relevant parser functions.
+
+        Args:
+            query: Search query (e.g., tool name, output format)
+            n_results: Maximum number of results to return
+
+        Returns:
+            List of matching parser function documents with metadata
+        """
+        return self.vector_store.search(
+            collection_name=self.PARSER_LIBRARY_COLLECTION,
+            query=query,
+            n_results=n_results
+        )
+
+    def search_failure_cases(
+        self,
+        query: str,
+        n_results: int = 5
+    ) -> List[Dict[str, Any]]:
+        """
+        Search for similar failure cases to learn from.
+
+        Args:
+            query: Search query (e.g., error message, command)
+            n_results: Maximum number of results to return
+
+        Returns:
+            List of matching failure case documents with corrections
+        """
+        return self.vector_store.search(
+            collection_name=self.FAILURE_CASES_COLLECTION,
+            query=query,
+            n_results=n_results
+        )
+
+    def index_all_knowledge_bases(
+        self,
+        parser_dir: str = "src/parsers",
+        playbook_dir: str = "knowledge/playbooks",
+        failures_db: str = "knowledge/failures.db"
+    ) -> Dict[str, int]:
+        """
+        Index all knowledge bases at once.
+
+        Args:
+            parser_dir: Directory containing parser Python files
+            playbook_dir: Directory containing playbook Markdown files
+            failures_db: Path to failure cases SQLite database
+
+        Returns:
+            Dictionary with counts of indexed items per knowledge base
+        """
+        results = {
+            "parsers": self.index_parser_library(parser_dir),
+            "playbooks": self.index_exploit_playbooks(playbook_dir),
+            "failures": self.index_failure_cases(failures_db)
+        }
+
+        total = sum(results.values())
+        logger.info(f"Indexed {total} total items across all knowledge bases")
+
+        return results

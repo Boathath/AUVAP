@@ -15,6 +15,7 @@ from src.llm.chain_of_thought import (
     ChainOfThoughtPrompts,
     ReasoningStrategy,
 )
+from src.loop_detection import RepetitionIdentifier, LoopDetectionResult
 
 
 class CVEVerifier:
@@ -33,6 +34,7 @@ class CVEVerifier:
         max_retries: int = 2,
         enable_fallback: bool = True,
         use_cot: bool = True,
+        enable_loop_detection: bool = True,
     ):
         self.llm_manager = llm_manager
         self.tool_executor = tool_executor
@@ -43,6 +45,18 @@ class CVEVerifier:
         self.enable_fallback = enable_fallback
         self.use_cot = use_cot
         self.logger = logging.getLogger(__name__)
+
+        # Loop detection from AutoPentester paper (arXiv:2510.05605)
+        # Reduces wasted steps by up to 90.5% through repetition detection
+        self.enable_loop_detection = enable_loop_detection
+        self.repetition_identifier: Optional[RepetitionIdentifier] = None
+        if enable_loop_detection:
+            try:
+                self.repetition_identifier = RepetitionIdentifier()
+                self.logger.info("RepetitionIdentifier initialized for loop detection")
+            except Exception as e:
+                self.logger.warning(f"Failed to initialize RepetitionIdentifier: {e}")
+                self.repetition_identifier = None
 
     def verify(
         self, cve: CVECandidate, model_name: Optional[str] = None, force: bool = False
@@ -2855,6 +2869,40 @@ class CVEVerifier:
                     )
                     exploit_plan["params"]["payload"] = payload
 
+                    # LOOP DETECTION: Check if this strategy has been tried before
+                    strategy_desc = f"exploit:{module_name}:{payload}"
+                    previous_output = ""
+                    if all_failure_reasons:
+                        previous_output = "; ".join(all_failure_reasons[-3:])
+
+                    loop_result = self._check_for_loop(
+                        command=f"{module_name} with {payload}",
+                        output=previous_output,
+                        strategy=strategy_desc,
+                        cve_id=cve.cve_id,
+                    )
+
+                    if loop_result and loop_result.is_loop:
+                        if loop_result.escalation_requested:
+                            # Max retries exceeded - escalate to human
+                            self.logger.error(
+                                f"Loop detection: escalation requested for {cve.cve_id}"
+                            )
+                            return self._create_escalation_result(
+                                cve=cve,
+                                reason="Repeated exploitation attempts detected without progress",
+                                failed_attempts=loop_result.retry_count,
+                            )
+                        elif loop_result.force_new_strategy:
+                            # Skip this payload, try generating alternative
+                            self.logger.warning(
+                                f"Loop detected, skipping {module_name}/{payload}"
+                            )
+                            all_failure_reasons.append(
+                                f"{module_name}/{payload}: Skipped (loop detected)"
+                            )
+                            continue
+
                     # Execute exploitation
                     exploit_result = self._execute_with_retry(
                         "metasploit_exploit", exploit_plan.get("params", {}), cve, force
@@ -2909,6 +2957,12 @@ class CVEVerifier:
                         self.logger.info(
                             f"SUCCESS: Exploited {cve.cve_id} with {module_name}/{payload}"
                         )
+
+                        # Reset loop detection on success
+                        self._reset_loop_detection(
+                            cve.cve_id, f"exploit:{module_name}:{payload}"
+                        )
+
                         return evaluation
                     else:
                         # Capture failure reason for this attempt
@@ -3756,6 +3810,204 @@ class CVEVerifier:
     def _extract_fp_pattern(self, cve: CVECandidate, tool_result: ToolResult) -> str:
         """Extract false positive pattern for learning"""
         return f"{cve.service} {cve.version or 'unknown'} - {tool_result.output[:100]}"
+
+    def _check_for_loop(
+        self,
+        command: str,
+        output: str,
+        strategy: str,
+        cve_id: str,
+    ) -> Optional[LoopDetectionResult]:
+        """
+        Check if current attempt is semantically similar to previous attempts.
+
+        Uses the RepetitionIdentifier from AutoPentester paper to detect loops.
+        Returns None if loop detection is disabled.
+
+        Args:
+            command: The command/plan being executed
+            output: Previous tool output (empty string for first attempt)
+            strategy: High-level strategy description
+            cve_id: CVE identifier for context
+
+        Returns:
+            LoopDetectionResult if loop detection is enabled, None otherwise
+        """
+        if not self.enable_loop_detection or self.repetition_identifier is None:
+            return None
+
+        try:
+            result = self.repetition_identifier.check_for_loop(
+                command=command,
+                output=output,
+                strategy=strategy,
+                cve_id=cve_id,
+            )
+
+            if result.is_loop:
+                self.logger.warning(
+                    f"Loop detected for {cve_id}: similarity={result.similarity_score:.2f}, "
+                    f"retry={result.retry_count}, escalation={result.escalation_requested}"
+                )
+
+                # Log to RAG for learning if available
+                if self.rag_manager and hasattr(self.rag_manager, "add_failure_case"):
+                    try:
+                        self.rag_manager.add_failure_case(
+                            command=command,
+                            error_output=f"Loop detected (similarity: {result.similarity_score:.2f})",
+                            corrected_command="",  # No corrected command yet
+                            cve_id=cve_id,
+                            success_signature=None,
+                        )
+                    except Exception as rag_error:
+                        self.logger.debug(f"Could not log loop to RAG: {rag_error}")
+
+            return result
+
+        except Exception as e:
+            self.logger.warning(f"Loop detection failed for {cve_id}: {e}")
+            return None
+
+    def _generate_alternative_strategy(
+        self,
+        cve: CVECandidate,
+        failed_strategies: List[str],
+        model_name: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Generate an alternative exploitation strategy when loop is detected.
+
+        Called when RepetitionIdentifier detects repetitive approaches.
+        Forces the LLM to consider completely different attack vectors.
+
+        Args:
+            cve: The CVE candidate
+            failed_strategies: List of strategies that have already been tried
+            model_name: Optional LLM model name
+
+        Returns:
+            New exploitation plan dict or None if no alternatives available
+        """
+        if not failed_strategies:
+            return None
+
+        self.logger.info(
+            f"Generating alternative strategy for {cve.cve_id} "
+            f"(avoiding {len(failed_strategies)} failed approaches)"
+        )
+
+        # Build prompt forcing alternative approach
+        failed_list = "\n".join(f"- {s}" for s in failed_strategies[-5:])
+
+        prompt = f"""You are planning exploitation for {cve.cve_id} on {cve.get_target_string()}.
+
+CRITICAL: The following strategies have ALREADY FAILED and MUST NOT be repeated:
+{failed_list}
+
+You MUST choose a COMPLETELY DIFFERENT approach. Consider:
+1. Different exploit modules (not just different payloads)
+2. Different attack vectors (network vs local, authenticated vs unauthenticated)
+3. Different tools (nmap for recon if MSF failed, or vice versa)
+4. Alternative vulnerabilities in the same service
+5. Chained attacks using multiple steps
+
+CVE Details:
+- CVE ID: {cve.cve_id}
+- Target: {cve.target}:{cve.port}
+- Service: {cve.service}
+- Version: {cve.version or 'unknown'}
+
+Respond with a JSON object:
+{{
+    "tool": "metasploit_exploit" or "nmap_scan",
+    "params": {{"module": "...", "target": "...", ...}},
+    "rationale": "Why this approach is different from failed attempts",
+    "expected_result": "What success looks like",
+    "alternative_approach": true
+}}
+"""
+
+        try:
+            response_str = self.llm_manager.call_with_rag(
+                prompt=prompt,
+                cve_id=cve.cve_id,
+                model=model_name,
+                rag_manager=self.rag_manager,
+                json_mode=True,
+            )
+
+            parsed = self.llm_manager.parse_json_response(response_str)
+            if isinstance(parsed, dict) and "tool" in parsed:
+                parsed["alternative_approach"] = True
+                self.logger.info(
+                    f"Generated alternative strategy: {parsed.get('rationale', 'N/A')[:100]}"
+                )
+                return parsed
+
+        except Exception as e:
+            self.logger.error(f"Failed to generate alternative strategy: {e}")
+
+        return None
+
+    def _create_escalation_result(
+        self,
+        cve: CVECandidate,
+        reason: str,
+        failed_attempts: int,
+    ) -> Dict[str, Any]:
+        """
+        Create result indicating human escalation is needed.
+
+        Called when max retries are exceeded and no alternative strategies work.
+
+        Args:
+            cve: The CVE candidate
+            reason: Reason for escalation
+            failed_attempts: Number of failed attempts
+
+        Returns:
+            Verification result dict with ESCALATION_NEEDED verdict
+        """
+        self.logger.error(
+            f"Escalation needed for {cve.cve_id}: {reason} "
+            f"after {failed_attempts} attempts"
+        )
+
+        return {
+            "cve_id": cve.cve_id,
+            "target": cve.get_target_string(),
+            "verdict": "ESCALATION_NEEDED",
+            "confidence": 0,
+            "evidence": [
+                f"Automated exploitation failed after {failed_attempts} attempts",
+                f"Reason: {reason}",
+                "Human operator intervention required",
+            ],
+            "tool_used": None,
+            "execution_time": 0,
+            "timestamp": datetime.now().isoformat(),
+            "retries": failed_attempts,
+            "pentest_attempted": True,
+            "pentest_failed_reasons": [reason],
+            "escalation_details": {
+                "reason": reason,
+                "failed_attempts": failed_attempts,
+                "recommendation": "Manual analysis required - automated approaches exhausted",
+            },
+        }
+
+    def _reset_loop_detection(self, cve_id: str, strategy: str) -> None:
+        """
+        Reset loop detection counters after successful exploitation.
+
+        Args:
+            cve_id: CVE identifier
+            strategy: Strategy that succeeded
+        """
+        if self.repetition_identifier is not None:
+            self.repetition_identifier.reset_retry_counter(cve_id, strategy)
+            self.logger.debug(f"Reset loop detection for {cve_id}")
 
     def _report_progress(self, step: str, cve_id: str, details: str):
         """Report progress to callback if available"""
