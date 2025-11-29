@@ -599,6 +599,12 @@ RECONNAISSANCE COMPLETE: Use results to guide next attack phase."""
         """Aggressive evaluation focused on actual system compromise"""
         return f"""RED TEAM ASSESSMENT: Did we achieve COMPLETE SYSTEM COMPROMISE of {cve.cve_id}?
 
+CRITICAL GROUND TRUTH RULE:
+- If the tool output shows "session X opened" or "new_sessions_created > 0", the verdict MUST be EXPLOITED or COMPROMISED
+- Session counts from Metasploit are DEFINITIVE PROOF of successful exploitation
+- NEVER return FALSE_POSITIVE or INCONCLUSIVE if sessions were created
+- Your role is to analyze the ACCESS LEVEL achieved, not to second-guess session creation
+
 TARGET: {cve.get_target_string()}
 SERVICE: {cve.service} {cve.version or ''}
 ATTACK VECTOR: {cve.description or 'No description'}
@@ -998,6 +1004,11 @@ Think through this exploitation planning problem step by step. Consider: Does th
         truncated_output = tool_output[:4000] + "..." if len(tool_output) > 4000 else tool_output
 
         return f"""EXPLOITATION RESULT EVALUATION WITH CHAIN OF THOUGHT REASONING
+
+CRITICAL GROUND TRUTH:
+- If output shows "session X opened" or mentions new sessions created, verdict MUST be EXPLOITED or COMPROMISED
+- Session creation is DEFINITIVE PROOF of successful exploitation - do not second-guess it
+- Only analyze the ACCESS LEVEL (user vs root) if sessions exist
 
 TARGET: {cve.get_target_string()}
 CVE: {cve.cve_id}
